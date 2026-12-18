@@ -57,6 +57,20 @@ Most of Iterate is mechanical. Decision points: intent confirmation (Step 1), th
 3. **Git host CLI.** `gh auth status` must pass (or the equivalent CLI if `origin` is not GitHub). Without it Phase 3 cannot open the PR: **STOP** now rather than after the work.
 4. **Branch.** `git branch --show-current` must match the branch named in the handoff note (with no note, the feature's `<item-id>-<slug>`). Mismatch: in a lane, **STOP**; invoked directly, ask the human whether to switch or continue, and record the answer.
 5. **Lane or direct**, and **resume point**: read the handoff note if there is one. If tasks are already marked `[X]`, or an Iterate entry exists in `decisions.md`, resume from the first unfinished task instead of starting over (on a fresh clone the boxes come from the remote branch, item 2). If a handoff note addressed to Deliver already exists, you are a duplicate: stop and report.
+6. **Tree check, before anything is written.** This is the run's first look at the tree, and it comes before the `START` entry (the one exception to `lane-contract.md` section 2, Link start: the check must read the ledger as the last run left it) and before the start push in Phase 1, so a leftover can never reach the remote through a task commit. Run, from the lane worktree:
+
+   ```
+   python .specify/extensions/aididit/scripts/set-aside.py --lane <lane-id> --repo . --ledger .specify/aididit/lanes/<lane-id>/ledger.md --board <board.markdown_path> --branch <the branch item 4 confirmed>
+   ```
+
+   | Exit | It printed | Do |
+   |---|---|---|
+   | `0` | `CLEAN` | Nothing to do: the tree is clean apart from runtime state. Append your `START` entry and go on. |
+   | `0` | `SETASIDE branch=crash/... pushed=yes` or `pushed=pending` | An earlier crash's leftovers were committed on that branch and the tree is clean. Append your `START` entry and go on. `pending` means the remote was unreachable: carry on, the per-task push retries it. |
+   | `3` | `STOP <reason>` and a line per changed path | **Stop and ask the human.** Show what was printed: it lists the changed paths with git's status codes and never a file's contents. With no crash on record (`no-crash`) the changes are the human's, so nothing is moved or committed. Write no `START`: the run did not begin. |
+   | `4` | `SETASIDE ... pushed=no` | **Hard halt.** The leftovers are committed on a local crash branch and a gate failed or none is configured; nothing was pushed. Write no `START`. |
+
+   If this run crashes later and is relaunched, the scan reads the `START` written here after the set-aside as a second cut-off and asks (`lane-contract.md` section 3).
 
 ---
 
@@ -216,6 +230,7 @@ Commit the retro file (`chore(retro): iterate-stage retro for <item-ref>`, the r
 | Test framework will not run | Not installed, wrong invocation | **STOP** the loop; report what was tried. |
 | A guard will not go red under any outside mutation | It asserts nothing the code controls | Rewrite the guard; do not record the row as killed. |
 | A guard is red on the clean tree | It cannot pass by construction | Fix the guard before claiming it. |
+| Step 0 item 6: `set-aside.py` exits `3` or `4` | Unsaved changes at the start with no crash on record, outside the lane's allowed areas, or blocked by a gate | **Stop and ask.** Show the printed paths; move and commit nothing; write no `START`. |
 | `push-branch.py` exits `3` | The remote diverged, the failure is unrecognised, or the branch is the default or detached | **Stop and ask.** Never force or merge automatically. |
 | `push-branch.py` exits `4` | A push gate failed, timed out or is missing, or the setting is malformed | **Hard halt.** Nothing was pushed; fix the finding. |
 | `gh pr create` fails | Auth expired, network, bad body path | Report the error, retry once, then hand the human the exact command. |
@@ -230,6 +245,7 @@ Commit the retro file (`chore(retro): iterate-stage retro for <item-ref>`, the r
 - [ ] Every new guard has a kill row with a green control and an observed red under a named outside mutation.
 - [ ] Every faked third-party behaviour cites the installed version whose source was read.
 - [ ] All commits are Conventional Commits; doc and evidence changes rode with their code.
+- [ ] Step 0 item 6 ran first: before `START` and before the start push, and the tree was clean or set aside.
 - [ ] Every finished task was pushed (`PUSHED` in the ledger, or a recorded `PUSHFAIL` repaired by a later push).
 - [ ] PR is open; work item is In Review.
 - [ ] Post-implementation analyze closed within budget, per-round counts recorded, every remaining finding carries one panel ruling.

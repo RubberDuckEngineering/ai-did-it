@@ -219,6 +219,8 @@ and ask on every crash until it sets one** (or opts out with `push.allow_ungated
 remote is unreachable, the push is recorded and every later per-task push retries it. Until a crash
 branch is pushed, every lane report says "local only, not yet saved off the box".
 
+**Iterate looks at the tree when it starts.** Assemble sets leftovers aside before it relaunches a link, but a person can also start Iterate by hand, and a dirty tree used to ride into the next task commit unnoticed. Iterate's Step 0 now runs the same script first, before it writes its `START` entry and before its first push. With a crash on record it sets the leftovers aside and starts clean; with no crash on record it stops, lists the changed paths with git's status codes (never a file's contents), and moves and commits nothing. A clean tree changes nothing. The `START` comes after the check, so a second crash of that same run reads as cut off twice and asks.
+
 A crash branch is a record, not work to merge. The pack never merges or deletes one; look at it with
 `git log -p crash/<lane>/<utc>` and take what you want with `git cherry-pick` or `git restore --source`.
 

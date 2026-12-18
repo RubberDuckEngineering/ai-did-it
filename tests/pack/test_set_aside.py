@@ -862,3 +862,83 @@ def test_a_tracked_symlink_that_was_deleted_is_still_a_symlink_and_outside(box, 
     out = stopped(box, capsys, box.run(), "outside-areas")
 
     assert "src/old-link (symlink)" in out
+
+
+def _plant_marker(box):
+    write(box.work, "src/marker.py", f"KEY = '{TOKEN}'\nhalf written\n")
+
+
+NAMED = [
+    "  src/app.py (M)",
+    "  src/keep.txt (D)",
+    "  src/marker.py (??)",
+    "  src/new/deep/mod.py (??)",
+    "  tests/test_new.py (A)",
+]
+
+
+def _assert_names_only(box, out, err):
+    assert sorted(out.splitlines()[1:]) == NAMED
+    everything = out + err + box.ledger.read_text(encoding="utf-8")
+    assert TOKEN not in everything and "half written" not in everything, "never a file's contents"
+    assert "src/app.py" not in box.ledger.read_text(encoding="utf-8"), (
+        "the ledger holds the reason, not the names"
+    )
+
+
+def test_a_stop_for_no_crash_names_every_changed_path_with_its_status_and_never_a_content(box, capsys):
+    box.write_ledger(crashed=False)
+    box.leave_inside()
+    _plant_marker(box)
+    before = box.status()
+
+    code = box.run()
+
+    out, err = capsys.readouterr()
+    assert code == 3 and out.startswith("STOP no-crash\n")
+    _assert_names_only(box, out, err)
+    assert box.status() == before and git(box.work, "branch", "--list", "crash/*") == ""
+
+
+def test_a_stop_for_a_link_cut_off_twice_names_the_paths_too(box, capsys):
+    box.ledger.write_text(
+        "- 2026-12-18T20:02Z START link=iterate\n- 2026-12-18T20:05Z START link=iterate\n", encoding="utf-8"
+    )
+    box.leave_inside()
+    _plant_marker(box)
+
+    code = box.run()
+
+    out, err = capsys.readouterr()
+    assert code == 3 and out.startswith("STOP cut-off-twice\n")
+    _assert_names_only(box, out, err)
+
+
+def test_a_stop_for_a_link_still_running_names_the_paths_too(box, capsys, aside):
+    boot = aside.scan._boot_id()
+    if not boot:
+        pytest.skip("no boot marker on this platform")
+    box.ledger.write_text(
+        f"- 2026-12-18T20:02Z SPAWNED lane={LANE} link=iterate pid={os.getpid()} boot={boot}\n"
+        "- 2026-12-18T20:02Z START link=iterate\n",
+        encoding="utf-8",
+    )
+    box.leave_inside()
+    _plant_marker(box)
+
+    code = box.run()
+
+    out, err = capsys.readouterr()
+    assert code == 3 and out.startswith("STOP link-running\n")
+    _assert_names_only(box, out, err)
+
+
+def test_a_stop_for_no_crash_names_both_names_of_a_rename(box, capsys):
+    box.write_ledger(crashed=False)
+    git(box.work, "mv", "src/app.py", "src/renamed.py")
+
+    code = box.run()
+
+    out, _ = capsys.readouterr()
+    assert code == 3
+    assert out.splitlines()[1:] == ["  src/renamed.py (R)", "  src/app.py (R, the old name)"]
