@@ -390,6 +390,7 @@ def test_a_process_we_may_not_signal_still_counts_as_alive(scan):
     def overflow(pid, sig):
         raise OverflowError
 
+    assert scan._pid_alive(7, platform="linux", kill=lambda pid, sig: None) is True
     assert scan._pid_alive(7, platform="linux", kill=refuse) is True
     assert scan._pid_alive(7, platform="linux", kill=vanish) is False
     assert scan._pid_alive(7, platform="linux", kill=overflow) is False
