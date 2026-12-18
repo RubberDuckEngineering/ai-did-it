@@ -26,7 +26,7 @@ An agent's in-process subagents (for example a task or sub-agent tool) are fine 
 3. **Sanitize it** (next section).
 4. **Write it** to `.specify/aididit/lanes/<lane-id>/<next-link>.prompt.md` and read it back.
 5. **Start the next link** for your mode (below).
-6. **Verify it started** and append the result to `ledger.md`.
+6. **Verify it started** and append a `SPAWNED` entry to `ledger.md` the moment it starts, before anything else (`lane-contract.md` §3, Entry lines): `lane=<lane-id> link=<next-link> pid=<pid>` with the pid from the `SPAWNED` line under `claude` and `claude-remote`, and `pid=inline` under `inline`.
 
 ## Prompt sanitization
 
@@ -112,3 +112,15 @@ To stop a link, end its process by the pid recorded in `ledger.md` and append a 
 | Cannot start any session | Report the prompt file path so the human can run it by hand; mark the lane `MANUAL` in its ledger |
 
 A preflight can call either script with `--dry-run` / `-DryRun` to check arguments and the prompt file without starting anything. Note that a dry run does not check that the claude binary exists.
+
+---
+
+## Resuming after a restart
+
+After a reboot or a crash, Assemble's resume check (`stages/assemble/speckit.aididit.assemble.md`, Phase 0e) runs `scripts/resume-scan.py` and starts the lanes it names. For each `RESUME` or `NEXT` line, start the link as above, with these differences:
+
+1. **Use the same prompt file.** The link's `<link>.prompt.md` is already on disk from step 4, so relaunch from it and compose nothing new. A link that was cut off restarts from where it left off because it applies its own resume rules: the table in `pipeline-guide.md` section 1, and Iterate's rule to resume from the first unfinished task. If a `NEXT` link has no prompt file yet (the previous link finished and was cut off before step 4), compose it from the handoff note per steps 2 to 4.
+2. **Start a bounded batch.** Start `lanes.resume_batch_size` links at a time, never more than `lanes.max_parallel`; the scan numbers them as `batch=<k>`. Under `inline` the batch is one, whatever the setting.
+3. **Wait for the first batch to answer.** Start the next batch only when every link of the previous batch has written its own `START` entry. That entry is the first thing a link does, so it shows the model endpoint answered the link's first request. Do not probe the endpoint instead, and do not start a batch early to catch up.
+4. **Do not pile on.** If a batch has not written its `START` entries within 10 minutes [Inference: a starting value, not measured], start no further batch, append a ledger entry saying so, and tell the human.
+5. **Record each launch.** Append the `SPAWNED` entry for every relaunch (step 6), so a second scan sees the link as started and does not start it again.
