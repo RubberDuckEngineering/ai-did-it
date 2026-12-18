@@ -101,6 +101,8 @@ A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no 
 
 Iterate also appends `PUSHED`, `PUSHFAIL`, `PUSHREJECTED`, `PUSHBLOCKED` and `PUSHREFUSED` entries through `scripts/push-branch.py`, in the same shape (`link=iterate branch=<branch> sha=<sha> reason=<word>`; a `PUSHED` entry ends `gate=<gate names>`, or `gate=none` for a push the project allowed without a gate). They record whether each finished task reached the remote; the resume scan ignores them.
 
+Assemble's crash check (`scripts/set-aside.py`, section 6) appends `SETASIDE` and `SETASIDESTOP` entries: `SETASIDE link=<link> lane=<lane-id> branch=crash/<lane-id>/<utc> sha=<sha> base=<sha> files=<n> from=<branch>` once the leftovers are committed, so the SHA is in the ledger before the lane's tree is touched again, and `SETASIDESTOP link=<link> reason=<word>` each time it stops and asks. The resume scan ignores both.
+
 A link with a `SPAWNED` or `START` entry and no later `FINISH` was cut off. A `FINISH` whose next link has no `SPAWNED` or `START` after it is a handoff that never fired.
 
 ### Handoff note format
@@ -221,6 +223,18 @@ Lanes are file-disjoint by construction; these rules keep them that way.
 - **Transient infrastructure failures** (a deploy collision with a sibling lane, an emulator flake): re-run the job; do not "fix" it.
 
 ---
+
+### Allowed paths: how they are written and matched
+
+The `allowed paths:` line of the handoff note and the `Allowed paths:` line of the kickoff are lists of globs separated by commas or whitespace (backticks and quotes around a glob are ignored). `scripts/set-aside.py` reads the handoff note's line first, then the kickoff's line in the lane's first prompt file, and nothing else: it keeps no list of its own. When neither names a glob, the lane has no allowed areas, so every path is outside them.
+
+A glob is matched against a repo-relative path written with `/`, with no `..`, no leading `/` and no backslash; a path not written that way never matches. The match is case-sensitive on every OS. `**` as a whole segment matches any number of directories (also none), `*` any characters within one name, `?` one character within one name, and a trailing `/` the whole subtree (`src/` means `src/**`). A glob with no wildcard matches only that exact path, so a folder is written `docs/` or `docs/**`. Nothing else is special: `[` and `{` are ordinary characters.
+
+### Crash leftovers
+
+A link cut off by a crash can leave unsaved changes in its worktree. When the resume check prints `RESUME` for a lane, Assemble runs `scripts/set-aside.py` for that lane before it relaunches the link (Assemble, Phase 0e). The script moves the leftovers only when a crash is on record and every change is a plain file change inside the lane's allowed areas. It commits them on a branch `crash/<lane-id>/<utc>` and switches the worktree back to the lane's branch, which leaves its tree clean. No `git clean`, `git reset`, `git stash` or checkout runs, and ignored files are never touched. The branch is pushed only through `push-branch.py` with the project's gates. A crash branch is a record, never work to merge: no lane, stage or script merges or deletes one, and the human decides what to recover from it. Until a push of it has succeeded, every report names it "local only, not yet saved off the box".
+
+It stops and asks, and moves nothing, for: a dirty tree with no crash on record (the stop every clean-tree gate has always had); a link cut off twice or still running; any path outside the allowed areas, so a tree with changes both inside and outside stops whole; a symlink, a path that resolves outside the repository, a submodule or a nested repository; a merge, rebase, cherry-pick, revert or bisect in progress, unmerged paths, or a stale `index.lock`; a HEAD that is detached or not the branch named in the handoff note; and a crash branch name that already exists. If a gate fails or no gate is configured, nothing is pushed: the leftovers stay on the local crash branch and the lane stops and asks. If the remote cannot be reached, the push is recorded as `PUSHFAIL` and the lane carries on, and every later per-task push retries it. Rework is the one task that was in progress: the relaunched link restarts from its first unfinished task and never recovers from the crash branch.
 
 ## 7. Stop points
 

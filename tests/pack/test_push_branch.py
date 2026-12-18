@@ -734,3 +734,42 @@ def test_the_range_falls_back_to_master_and_then_to_the_whole_branch(push, story
     git(story.work, "switch", "-q", "-c", "feat/second")
     commit(story.work, "task2.txt")
     assert _range_seen(story, push, tmp_path) == "feat/second"
+
+
+def _range_seen_with(story, push, tmp_path, *extra):
+    seen = tmp_path / "range.txt"
+    story.set_config(gates=[[*RANGE_GATE, str(seen), "{range}"]])
+    assert story.run(push, *extra) == 0
+    return seen.read_text(encoding="utf-8").split("|")[0]
+
+
+def test_a_base_names_where_the_gates_range_starts(push, story, tmp_path):
+    base = commit(story.work, "task1.txt")
+    commit(story.work, "task2.txt")
+
+    assert _range_seen_with(story, push, tmp_path, "--base", base) == f"{base}..{BRANCH}"
+
+
+def test_a_base_wins_over_the_upstream_a_branch_already_has(push, story, tmp_path):
+    first = commit(story.work, "task1.txt")
+    assert story.run(push) == 0
+    commit(story.work, "task2.txt")
+
+    assert _range_seen_with(story, push, tmp_path, "--base", first) == f"{first}..{BRANCH}"
+
+
+def test_without_a_base_the_range_is_what_it_was(push, story, tmp_path):
+    commit(story.work, "task1.txt")
+
+    assert _range_seen_with(story, push, tmp_path) == f"origin/main..{BRANCH}"
+
+
+@pytest.mark.parametrize("base", ["not-a-commit", "-f", "--output=x", "", "main..other"])
+def test_a_base_that_is_not_one_commit_halts_the_push(push, story, base):
+    commit(story.work, "task1.txt")
+
+    assert story.run(push, f"--base={base}") == 4
+
+    [blocked] = story.lines()
+    assert blocked["kind"] == "PUSHBLOCKED" and "reason=bad-base" in blocked["rest"]
+    assert BRANCH not in story.remote_branches()

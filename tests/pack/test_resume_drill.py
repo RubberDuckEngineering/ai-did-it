@@ -15,6 +15,7 @@ Acceptance criteria
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -47,8 +48,13 @@ def git(cwd, *args):
 
 def wipe(path):
     def make_writable(function, target, *_):
+        # Git can still be running its own background maintenance in the folder: a file it removes
+        # between the scan and the delete is already gone, which is what we wanted.
+        if not os.path.lexists(target):
+            return
         os.chmod(target, stat.S_IWRITE)
-        function(target)
+        with contextlib.suppress(FileNotFoundError):
+            function(target)
 
     if sys.version_info >= (3, 12):
         shutil.rmtree(path, onexc=make_writable)

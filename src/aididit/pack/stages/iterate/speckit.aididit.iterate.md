@@ -53,6 +53,7 @@ Most of Iterate is mechanical. Decision points: intent confirmation (Step 1), th
    - `git ls-remote --heads origin '<item-id>-*'` names the lane's branch. Fetch it and check it out: `git fetch origin <branch>` then `git switch -c <branch> --track origin/<branch>`.
    - `python .specify/extensions/aididit/scripts/resume-point.py --tasks specs/<feature>/tasks.md` prints the first unfinished task, for example `NEXT T003 done=2 total=4`, from the `[X]` boxes that travelled on the branch, so no handoff note is needed. Take that task next; do not redo the finished ones.
    - Only if the remote has no such branch, **STOP**: run `__SPECKIT_COMMAND_AIDIDIT_DRAFT__` first.
+   - If Assemble set a crash's leftovers aside (the ledger has a `SETASIDE` entry), the branch `crash/<lane-id>/<utc>` holds them and your tree is clean. Do not recover from that branch: take the first unfinished task and redo it. A person decides what, if anything, to keep from it.
 3. **Git host CLI.** `gh auth status` must pass (or the equivalent CLI if `origin` is not GitHub). Without it Phase 3 cannot open the PR: **STOP** now rather than after the work.
 4. **Branch.** `git branch --show-current` must match the branch named in the handoff note (with no note, the feature's `<item-id>-<slug>`). Mismatch: in a lane, **STOP**; invoked directly, ask the human whether to switch or continue, and record the answer.
 5. **Lane or direct**, and **resume point**: read the handoff note if there is one. If tasks are already marked `[X]`, or an Iterate entry exists in `decisions.md`, resume from the first unfinished task instead of starting over (on a fresh clone the boxes come from the remote branch, item 2). If a handoff note addressed to Deliver already exists, you are a duplicate: stop and report.
@@ -98,6 +99,8 @@ It pushes the current branch by name (`git push [-u] origin <branch>`), never an
 | `3` | The remote rejected the push (it diverged), the failure was not a recognised transient one, or the branch was refused (`PUSHREJECTED`, `PUSHREFUSED`) | **Stop and ask the human.** Never force, never merge automatically, never push another branch to get round it |
 | `4` | A gate failed, timed out or is missing, the push setting is malformed, or git itself did not answer in time (`PUSHBLOCKED`) | **Hard halt.** Nothing was pushed. Fix the finding, not the gate; with no gate configured the push is refused until the project sets one or opts out with `push.allow_ungated: true` (every ungated push is then recorded `gate=none`) |
 | `5` | With `--strict`, the push failed transiently | **Stop** (Phase 3 only): the PR cannot open without the push |
+
+After a push that exits `0`, run `python .specify/extensions/aididit/scripts/set-aside.py --lane <lane-id> --repo . --ledger .specify/aididit/lanes/<lane-id>/ledger.md --push-pending`. It prints nothing when no crash branch is waiting; otherwise it retries each crash branch an earlier crash set aside and could not push (`PUSHED <branch>`, or `PENDING <branch>` if the remote is still unreachable, which needs nothing). Exit `4` (`BLOCKED <branch>`: a gate fails now) or `3` (`MISSING <branch>`: someone deleted a crash branch) is **Stop and ask the human**.
 
 The gate's own output is never printed or recorded, only its name and exit code, so a scanner cannot echo a secret into the ledger.
 

@@ -110,7 +110,7 @@ Without Full Auto Mode, every "do not merge" rule below stands.
 
 1. **Mission and mode:** the run, Full Auto status with the exact merge conditions, `lanes.runner`, the lane cap.
 2. **Lane table:** each lane's item, current link, worktree, branch, allowed paths (widenings marked), PR, CI state, ledger folder, and what comes next.
-3. **Merged so far** (SHA, PR) and the **queue** in order, with blockers and anything awaiting the human. **Resumed this run:** each lane Phase 0e resumed or started, with its link, its batch and what was redone, and each lane left running or held.
+3. **Merged so far** (SHA, PR) and the **queue** in order, with blockers and anything awaiting the human. **Resumed this run:** each lane Phase 0e resumed or started, with its link, its batch, what was redone and what was set aside (branch, SHA, whether it is saved off the box or "local only, not yet saved off the box"), and each lane left running or held.
 4. **How to check state with plain commands:** `git -C <worktree> log/status`, the git host CLI for PRs and checks, the board adapter for items.
 5. **How to continue without starting new sessions:** work the queue sequentially in one session, picking up the furthest-along lane from its worktree and its `handoff.md`.
 6. **The safety rules:** no secrets, never merge outside the conditions above, files never to touch.
@@ -168,6 +168,24 @@ Use `python3` or `py -3` where that is the interpreter's name. On a box nothing 
 | `HELD <lane> <link>` | The human was already asked and has not restarted it | Do not restart it; list it again in the report |
 | `RUNNING <lane> <link>` | Its process is still alive and was started in this boot | Leave it; list it in the resume file |
 | `AWAIT-MERGE <lane> deliver` | The PR is green and waits for the merge | Nothing now: the merge check in Phase 3 handles it |
+
+**Before you relaunch a `RESUME` link, set its leftovers aside.** A crash can leave unsaved changes in the lane's worktree, and they are the only reason such a lane used to wait for a human. Run, for that lane, from the primary checkout:
+
+```
+python .specify/extensions/aididit/scripts/set-aside.py --lane <lane-id> --repo <lane worktree> --ledger .specify/aididit/lanes/<lane-id>/ledger.md --board <board.markdown_path>
+```
+
+It moves nothing unless every change is a plain file inside the lane's allowed areas (`lane-contract.md` section 6, Crash leftovers). Act on what it prints:
+
+| Output (exit) | Do |
+|---|---|
+| `CLEAN` (0) | Nothing was left behind: relaunch the link. |
+| `SETASIDE branch=... pushed=yes` (0) | Relaunch. Record the branch, SHA and file count for the report. |
+| `SETASIDE branch=... pushed=pending` (0) | Relaunch. The remote was unreachable, so the branch is "local only, not yet saved off the box" in every report until a push of it succeeds; Iterate's per-task push retries it. |
+| `STOP <reason>` (3) | Do not relaunch. Nothing was moved. Append `ASKED link=<link> reason=leftovers`, mark the lane `BLOCKED` in the resume file, and tell the human the lane, the reason and the paths listed. |
+| `SETASIDE branch=... pushed=no` (4) | Do not relaunch. The leftovers are committed on a local crash branch and a gate failed or no gate is configured. Append `ASKED link=<link> reason=leftovers-not-saved`, mark the lane `BLOCKED`, and tell the human; with no gate set, every crash stops here until the project sets `push.gates` or opts out with `push.allow_ungated: true`. |
+
+A `NEXT` line needs no set-aside: the link before it finished through the clean-tree gate.
 
 Write each link's `SPAWNED` entry (with its `boot=` marker, `lane-contract.md` section 3) the moment you start it, and under `inline` its `START` entry as the link's first action, before you run the scan again: the scan counts a link with either entry as begun, which is what keeps `NEXT` from printing twice. Resumed lanes count against `lanes.max_parallel` when Phase 2 starts new ones. Record each resumed lane (lane, link, batch and what was redone) for the report in Phase 4 and for the resume file.
 
@@ -262,11 +280,13 @@ Plus: lanes run in parallel versus serialized, panel decisions of note with cita
 
 **Resumed this run.** If Phase 0e resumed any lane, add a second table, so the human sees it at the next check-in:
 
-| Lane | Link | Action | What was redone | Batch |
-|---|---|---|---|---|
-| l3-export | draft | resumed (cut off once) | relaunched from `draft.prompt.md`; the link re-grounded from its handoff note and the spec directory | 1 |
-| l4-cache | iterate | next link started | the previous link had finished; started once | 2 |
+| Lane | Link | Action | What was redone | Set aside | Batch |
+|---|---|---|---|---|---|
+| l3-export | draft | resumed (cut off once) | relaunched from `draft.prompt.md`; the link re-grounded from its handoff note and the spec directory | none | 1 |
+| l4-cache | iterate | resumed (cut off once) | task T003, the one in progress (`resume-point.py` said `NEXT T003`) | `crash/l4-cache/<utc>` (`<sha>`, 3 files), local only, not yet saved off the box | 1 |
+| l5-search | iterate | next link started | the previous link had finished; started once | none | 2 |
 
+Take the "Set aside" cell from `set-aside.py --report` for the lane, which says `pushed=yes` or `pushed=no local only, not yet saved off the box`.
 Name every lane the scan listed as `ASK`, `HELD` or `RUNNING` in the same table, with the action `asked the human`, `held` or `left running`.
 
 ### A lane declined at Ideate is a success row
