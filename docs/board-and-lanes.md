@@ -192,6 +192,42 @@ about 220 minutes. [Inference: an arithmetic example, not a measurement of any r
 case, in generic terms: a repository whose CI ran on `pull_request` and on pushes to its default
 branch only started no run for a lane branch until the PR opened.
 
+## 🩹 A Crash Mid-Task: Leftovers Are Set Aside, Not Waited On
+
+A crash can leave half-written files in a lane's worktree, and any uncommitted change used to stop a
+lane for a human, so a five-minute hiccup became an idle lane. When the resume check says a link was
+cut off (`RESUME`), Assemble now runs `scripts/set-aside.py` for that lane before it relaunches the
+link. If a crash is on record and **every** change is a plain file inside the lane's allowed areas,
+the script commits them on a branch `crash/<lane>/<utc>`, switches the worktree back to the lane's
+branch, and the lane restarts from its first unfinished task: the task that was in progress is the
+only rework. Nothing is deleted on the way: the files are committed, and the SHA is in the ledger,
+before the tree is touched again. No `git clean`, `reset`, `stash` or checkout runs, and ignored
+files, which may hold secrets, are never touched.
+
+Which paths are "inside" comes from the lane's own `allowed paths` line
+([how a glob is matched](../src/aididit/pack/shared/lane-contract.md)); the script keeps no list of
+its own. It stops and asks, and moves nothing, when there is no crash on record (the old dirty-tree
+stop), when anything is outside the areas (a tree with changes both inside and outside stops whole),
+when a leftover is a symlink or a submodule, when git is in the middle of a merge, rebase, cherry-pick
+or bisect, or when HEAD is not the lane's branch.
+
+**The crash branch is pushed only through `push-branch.py`, with the project's gates.** Crash
+leftovers are the least reviewed code there is, and the pack is used on public repositories. If a
+gate fails, nothing is pushed: the leftovers stay on the local crash branch and the lane stops and
+asks. **With no gate configured the push is refused too, so a project with no `push.gates` gets a stop
+and ask on every crash until it sets one** (or opts out with `push.allow_ungated: true`). If the
+remote is unreachable, the push is recorded and every later per-task push retries it. Until a crash
+branch is pushed, every lane report says "local only, not yet saved off the box".
+
+A crash branch is a record, not work to merge. The pack never merges or deletes one; look at it with
+`git log -p crash/<lane>/<utc>` and take what you want with `git cherry-pick` or `git restore --source`.
+
+**CI cost of `crash/*` branches.** As for any lane branch, it depends on the target repository's
+workflows, not on the pack: read the `on:` block of each workflow. If it lists only `pull_request`
+and pushes to the default branch, a `crash/*` push starts nothing. If a workflow runs on every `push`,
+each crash branch starts it; exclude them with `branches-ignore: ['crash/**']` under `push:`, or accept
+the cost, which is one run per crash.
+
 ## 🗃️ What Lives Where
 
 ```mermaid
@@ -224,3 +260,4 @@ flowchart TB
 - Every spawned link is checked for a live pid and logged. An invisible lane counts as a failed lane.
 - A cut-off lane is resumed from its ledger in small batches, and asked about after a second cut-off.
 - Every finished task is pushed, so a lost machine costs at most one task; a push never forces and never goes to the default branch.
+- A crash's leftovers are committed on a `crash/<lane>/<utc>` branch before anything is cleaned, pushed only through the gates, and never merged or deleted; anything outside the lane's allowed areas stops the lane.

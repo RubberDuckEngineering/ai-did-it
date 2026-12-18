@@ -6,6 +6,7 @@ library, runs every command as an argument list (never a shell), and never force
 
     python .specify/extensions/aididit/scripts/push-branch.py --ledger <lane ledger.md> [--strict]
         [--repo DIR] [--remote origin] [--branch NAME] [--config FILE] [--gate JSON]... [--gate-timeout S]
+        [--push-timeout S] [--base COMMIT]
 
 What it does, in order:
   1. Refuses to push the remote's default branch (from `git symbolic-ref refs/remotes/<remote>/HEAD`,
@@ -18,7 +19,8 @@ What it does, in order:
      recorded, so a scanner can never echo a secret into the ledger. Each gate is told what is about to
      leave the machine: the environment variable AIDIDIT_PUSH_RANGE and any `{range}` in its arguments
      hold `<upstream>..<branch>`, or `<remote default>..<branch>` on the first push, or just `<branch>`
-     when no remote-tracking ref is known (everything reachable).
+     when no remote-tracking ref is known (everything reachable). `--base <commit>` starts the range
+     there instead, whatever the upstream is: `<commit>..<branch>`. A base that is not one commit halts.
   4. Runs `git push --porcelain [-u] <remote> <branch>`, naming one branch: never `--all`, `--mirror`,
      `--tags`, a force flag or a `+` refspec. `-u` is added only when the branch has no upstream yet.
      The push has its own timeout (`--push-timeout`, 300 s) and a push that times out is recorded as
@@ -246,8 +248,24 @@ def _upstream(run, repo: Path, branch: str) -> str:
     return found.stdout.strip() if found.returncode == 0 else ""
 
 
-def _push_range(run, repo: Path, remote: str, branch: str, upstream: str) -> str:
-    """What this push sends: `<upstream>..<branch>`, else `<remote default>..<branch>`, else `<branch>`."""
+def _check_base(run, repo: Path, base: str | None) -> None:
+    """A `--base` must name one commit. It is never passed to git as an option."""
+    if base is None:
+        return
+    commit = f"{base}^{{commit}}"
+    if (
+        not base
+        or base.startswith("-")
+        or _quick(run, repo, "rev-parse", "--verify", "-q", commit).returncode != 0
+    ):
+        raise Halt(4, "PUSHBLOCKED", " reason=bad-base", f"{base!r} is not a commit: not pushed")
+
+
+def _push_range(run, repo: Path, remote: str, branch: str, upstream: str, base: str | None = None) -> str:
+    """What this push sends: `<base>..<branch>` when a base is given, else `<upstream>..<branch>`, else
+    `<remote default>..<branch>`, else `<branch>`."""
+    if base:
+        return f"{base}..{branch}"
     base = upstream
     for name in () if upstream else _default_branches(run, repo, remote):
         ref = f"refs/remotes/{remote}/{name}"
@@ -292,6 +310,7 @@ def main(argv: Sequence[str] | None = None, run: Callable = subprocess.run) -> i
     parser.add_argument("--config", type=Path, default=Path(CONFIG_FILE))
     parser.add_argument("--gate", action="append", default=[], help="a JSON list of strings; may be repeated")
     parser.add_argument("--gate-timeout", type=float)
+    parser.add_argument("--base", help="the commit the gates' range starts from, instead of the upstream")
     parser.add_argument("--push-timeout", type=float, default=PUSH_TIMEOUT)
     parser.add_argument("--strict", action="store_true")
     args = parser.parse_args(argv)
@@ -306,8 +325,10 @@ def main(argv: Sequence[str] | None = None, run: Callable = subprocess.run) -> i
         gates, timeout, allow_ungated = _gates_to_run(args, config_text)
         if not gates and not allow_ungated:
             raise Halt(4, "PUSHBLOCKED", " reason=no-gate", "no gate is configured: not pushed")
+        _check_base(run, repo, args.base)
         upstream = _upstream(run, repo, branch)
-        _run_gates(run, repo, gates, timeout, _push_range(run, repo, args.remote, branch, upstream))
+        push_range = _push_range(run, repo, args.remote, branch, upstream, args.base)
+        _run_gates(run, repo, gates, timeout, push_range)
         sha = _quick(run, repo, "rev-parse", "--short=7", branch).stdout.strip()
         outcome, output = _push(run, repo, args.remote, branch, bool(upstream), args.push_timeout)
     except Halt as halt:
