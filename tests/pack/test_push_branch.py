@@ -26,6 +26,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -570,3 +572,165 @@ def test_the_script_runs_as_a_program(story):
 
     assert run.returncode == 0, run.stderr
     assert story.remote_branches()[BRANCH] == sha
+
+
+def _spy_calls(story, push, *extra, **kwargs):
+    """Run the script with a recorder in front of the real subprocess.run: (argv, kwargs) of every call."""
+    calls = []
+
+    def spy(argv, *args, **kw):
+        calls.append((list(argv), kw))
+        return subprocess.run(argv, *args, **kw)
+
+    return story.run(push, *extra, runner=spy, **kwargs), calls
+
+
+def test_a_remote_that_never_answers_is_cut_off_and_recorded_as_transient(push, story, monkeypatch, tmp_path):
+    """A real process: git runs an ssh stand-in that sleeps, as a stalled network or a prompt would."""
+    hang = tmp_path / "hang.py"
+    hang.write_text("import time\ntime.sleep(20)\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_SSH_COMMAND", f'"{Path(sys.executable).as_posix()}" "{hang.as_posix()}"')
+    git(story.work, "remote", "set-url", "origin", "ssh://example.invalid/story.git")
+    commit(story.work, "task1.txt")
+
+    started = time.monotonic()
+    code = story.run(push, "--push-timeout", "2")
+    took = time.monotonic() - started
+
+    assert code == 0, "the lane keeps working"
+    [failed] = story.lines()
+    assert failed["kind"] == "PUSHFAIL" and "reason=transient" in failed["rest"]
+    assert took < 15, "the push was cut off at its timeout, not left to run"
+    assert story.run(push, "--push-timeout", "2", strict=True) == 5
+
+
+def test_every_git_call_has_a_timeout_and_runs_in_english_without_prompts(push, story):
+    commit(story.work, "task1.txt")
+
+    code, calls = _spy_calls(story, push)
+
+    assert code == 0
+    gits = [(argv, kw) for argv, kw in calls if argv[0] == "git"]
+    assert len(gits) >= 6
+    for argv, kw in gits:
+        expected = push.PUSH_TIMEOUT if argv[1] == "push" else push.GIT_TIMEOUT
+        assert kw["timeout"] == expected, argv
+        assert kw["env"]["LC_ALL"] == "C", argv
+        assert kw["env"]["GIT_TERMINAL_PROMPT"] == "0", argv
+
+
+def test_the_push_timeout_can_be_given_on_the_command_line(push, story):
+    commit(story.work, "task1.txt")
+
+    _, calls = _spy_calls(story, push, "--push-timeout", "7")
+
+    [kw] = [kw for argv, kw in calls if argv[:2] == ["git", "push"]]
+    assert kw["timeout"] == 7
+
+
+@pytest.mark.parametrize(
+    "needle", ["--git-dir", "symbolic-ref", "--abbrev-ref", "--verify", "--short=7", "core.sshCommand"]
+)
+def test_a_git_call_that_does_not_answer_halts_the_push(push, story, needle, monkeypatch):
+    for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+        monkeypatch.delenv(name, raising=False)
+    commit(story.work, "task1.txt")
+    git(story.work, "config", "--unset-all", "core.sshCommand", check=False)
+
+    def stuck(argv, *args, **kwargs):
+        if needle in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.run(argv, *args, **kwargs)
+
+    assert story.run(push, runner=stuck) == 4
+
+    [blocked] = story.lines()
+    assert blocked["kind"] == "PUSHBLOCKED" and "reason=git-timeout" in blocked["rest"]
+    assert BRANCH not in story.remote_branches()
+
+
+def _push_env(story, push, monkeypatch, **env):
+    for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    commit(story.work, "task1.txt")
+    code, calls = _spy_calls(story, push)
+    assert code == 0
+    [kw] = [kw for argv, kw in calls if argv[:2] == ["git", "push"]]
+    return kw["env"]
+
+
+def test_ssh_never_waits_for_a_passphrase_or_a_host_key_answer(push, story, monkeypatch):
+    env = _push_env(story, push, monkeypatch)
+
+    assert env["GIT_SSH_COMMAND"].startswith("ssh -o BatchMode=yes")
+    assert "ConnectTimeout" in env["GIT_SSH_COMMAND"] and "ServerAliveInterval" in env["GIT_SSH_COMMAND"]
+
+
+def test_an_ssh_command_the_caller_chose_is_left_alone(push, story, monkeypatch):
+    env = _push_env(story, push, monkeypatch, GIT_SSH_COMMAND="ssh -i my-key")
+
+    assert env["GIT_SSH_COMMAND"] == "ssh -i my-key"
+
+
+def test_a_git_ssh_program_the_caller_chose_is_left_alone(push, story, monkeypatch):
+    env = _push_env(story, push, monkeypatch, GIT_SSH="my-ssh")
+
+    assert "GIT_SSH_COMMAND" not in env and env["GIT_SSH"] == "my-ssh"
+
+
+def test_an_ssh_command_in_the_git_config_is_left_alone(push, story, monkeypatch):
+    git(story.work, "config", "core.sshCommand", "ssh -i from-config")
+
+    env = _push_env(story, push, monkeypatch)
+
+    assert "GIT_SSH_COMMAND" not in env
+
+
+RANGE_GATE = [
+    sys.executable,
+    "-c",
+    "import os, sys, pathlib; "
+    "pathlib.Path(sys.argv[1]).write_text(os.environ['AIDIDIT_PUSH_RANGE'] + '|' + sys.argv[2])",
+]
+
+
+def _range_seen(story, push, tmp_path):
+    seen = tmp_path / "range.txt"
+    story.set_config(gates=[[*RANGE_GATE, str(seen), "{range}"]])
+    assert story.run(push) == 0
+    environment, argument = seen.read_text(encoding="utf-8").split("|")
+    assert environment == argument, "the variable and the {range} argument carry the same value"
+    return environment
+
+
+def test_a_gate_is_told_what_is_about_to_leave_the_machine(push, story, tmp_path):
+    commit(story.work, "task1.txt")
+    assert _range_seen(story, push, tmp_path) == f"origin/main..{BRANCH}"
+
+    commit(story.work, "task2.txt")
+    assert _range_seen(story, push, tmp_path) == f"origin/{BRANCH}..{BRANCH}"
+
+
+def test_the_range_starts_at_the_remotes_own_default_branch_when_it_names_one(push, story, tmp_path):
+    main = git(story.work, "rev-parse", "origin/main")
+    git(story.work, "update-ref", "refs/remotes/origin/trunk", main)
+    git(story.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git(story.work, "update-ref", "-d", "refs/remotes/origin/main")
+    commit(story.work, "task1.txt")
+
+    assert _range_seen(story, push, tmp_path) == f"origin/trunk..{BRANCH}"
+
+
+def test_the_range_falls_back_to_master_and_then_to_the_whole_branch(push, story, tmp_path):
+    main = git(story.work, "rev-parse", "origin/main")
+    git(story.work, "update-ref", "refs/remotes/origin/master", main)
+    git(story.work, "update-ref", "-d", "refs/remotes/origin/main")
+    commit(story.work, "task1.txt")
+    assert _range_seen(story, push, tmp_path) == f"origin/master..{BRANCH}"
+
+    git(story.work, "update-ref", "-d", "refs/remotes/origin/master")
+    git(story.work, "switch", "-q", "-c", "feat/second")
+    commit(story.work, "task2.txt")
+    assert _range_seen(story, push, tmp_path) == "feat/second"

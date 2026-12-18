@@ -19,7 +19,12 @@ All notable changes to this project are documented here. The format follows
   timeout, and with no gate configured it refuses to push until the project sets one or opts out. On a
   fresh clone Iterate's Step 0 finds the lane's branch on the remote and `scripts/resume-point.py`
   names the first unfinished task from the `[X]` boxes, so a lost machine costs at most one task. The
-  guide explains how to work out what a pre-PR push costs in CI minutes.
+  guide explains how to work out what a pre-PR push costs in CI minutes. The push has its own timeout
+  (`--push-timeout`, 300 s) and every other git call has 30 s, so a stalled network or an SSH prompt
+  cannot hold the lane: a push that times out is recorded as transient, any other git call that does
+  not answer halts. Git runs with English messages and, unless the caller has chosen how to run ssh,
+  with ssh in batch mode. Each gate is told what is about to leave the machine (`AIDIDIT_PUSH_RANGE`,
+  and `{range}` in its arguments), so a scanner can check only those commits.
 
 ### Added
 

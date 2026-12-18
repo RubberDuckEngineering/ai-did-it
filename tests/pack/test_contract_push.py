@@ -175,3 +175,20 @@ def test_the_guide_says_how_to_work_out_what_a_pre_pr_push_costs_without_naming_
     assert "`on:`" in section and "pull_request" in section
     assert "pushes per story" in section and "minutes per run" in section
     assert "http" not in section and "github.com" not in section
+
+
+def test_iterate_says_gates_are_told_the_range_and_that_git_calls_are_timed_out():
+    section = _section(_text(ITERATE), "### Pushing after each task")
+
+    assert "`AIDIDIT_PUSH_RANGE`" in section and "`{range}`" in section
+    assert "--push-timeout" in section and "300 s" in section and "30 s" in section
+    assert "git itself did not answer" in section
+
+
+def test_the_template_shows_a_gate_that_scans_only_the_range_being_pushed():
+    text = _text(CONFIG)
+
+    assert "AIDIDIT_PUSH_RANGE" in text and "{range}" in text
+    assert "--log-opts={range}" in text
+    assert "[Unverified" in text
+    assert yaml.safe_load(text)["push"]["gates"] == []
