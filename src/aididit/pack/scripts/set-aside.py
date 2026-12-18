@@ -19,7 +19,8 @@ What the default mode does, in order. Everything before step 6 moves nothing; an
      are neither leftovers nor a reason to stop. No other change: prints `CLEAN`, exit 0.
   2. Checks that a crash is on record: the resume scan's own reading of the ledger says `RESUME`. A dirty
      tree with no crash on record is the old stop (`no-crash`). A link cut off twice (`cut-off-twice`) or
-     still running (`link-running`) is also left alone.
+     still running (`link-running`) is also left alone. Each of these stops lists the changed paths, one
+     `  <path> (<git status code>)` line each and the old name of a rename: names and codes, never contents.
   3. Checks nothing is half-done in git: a merge, rebase, cherry-pick, revert or bisect in progress
      (`operation-in-progress`), a stale `index.lock` (`index-lock`), a detached HEAD (`detached-head`),
      no known lane branch (`no-branch`), or a different branch from the handoff's (`branch-mismatch`).
@@ -240,6 +241,18 @@ def _staged_away(changes: list[Change]) -> set[str]:
     is nothing left to `git add` for them, but the commit still has to record their removal."""
     gone = {c.path for c in changes if c.status[0] == "D"}
     return gone | {c.orig for c in changes if c.orig is not None and c.status[0] == "R"}
+
+
+def _describe(changes: list[Change]) -> list[str]:
+    """One `  <path> (<status>)` line per changed path, and per old name of a rename. Names and git's
+    status codes only: nothing here ever reads a file."""
+    lines = []
+    for change in changes:
+        code = change.status.strip() or change.status
+        lines.append(f"  {change.path} ({code})")
+        if change.orig is not None:
+            lines.append(f"  {change.orig} ({code}, the old name)")
+    return lines
 
 
 def _paths(changes: list[Change]) -> list[str]:
@@ -468,7 +481,7 @@ def _set_aside(args, run, now: datetime) -> int:
     try:
         reasons = {"none": "no-crash", "twice": "cut-off-twice", "running": "link-running"}
         if state != "crash":
-            raise Stop(reasons[state])
+            raise Stop(reasons[state], _describe(changes))
         lane_branch = _check_git_state(run, repo, _expected_branch(args, args.handoff))
         unmerged = [c.path for c in changes if "U" in c.status or c.status in ("AA", "DD")]
         if unmerged:
