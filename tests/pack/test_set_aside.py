@@ -784,6 +784,14 @@ def test_a_name_that_is_not_a_plain_repo_path_is_outside(box, capsys):
     assert "(unsafe-path)" in out
 
 
+def test_a_path_that_is_not_a_plain_repo_path_is_unsafe_on_every_os(box, aside):
+    changes = [aside.Change("??", "src\\a.py", None), aside.Change(" M", "../x.py", None)]
+
+    outside = aside.classify(subprocess.run, box.work, changes, ["**"])
+
+    assert outside == [("src\\a.py", "unsafe-path"), ("../x.py", "unsafe-path")]
+
+
 def test_a_path_that_resolves_outside_the_repository_without_a_symlink_is_outside(box, capsys, monkeypatch):
     real = os.path.realpath
 
