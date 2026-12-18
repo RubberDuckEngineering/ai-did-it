@@ -76,7 +76,7 @@ flowchart TB
   item, through the same kind of harness. Rows 143 to 147 edit `shared/board-adapters.md`; rows
   148 and 149 edit `templates/board.md`. No mutation edits a test. Rows 1 to 142 were not
   re-measured; the full suite was green on the same tree.
-- Rows 183 to 218 were added on 2026-12-18 with the lane resume check, through a scripted harness: each mutation edits `resume-scan.py`, a pack prompt, the config template or the README, never a test; the control ran green, the mutation ran red on an assertion failure (no collection error), and the file was restored from a byte copy and its hash checked. The harness turns bytecode caching off, because a same-length mutation (`==` to `!=`) otherwise left a stale compiled copy that failed the next control. Rows 1 to 182 were not re-measured; the full suite was green on the same tree.
+- Rows 183 to 220 were added on 2026-12-18 with the lane resume check, through a scripted harness: each mutation edits `resume-scan.py`, a pack prompt, the config template or the README, never a test; the control ran green, the mutation ran red on an assertion failure (no collection error), and the file was restored from a byte copy and its hash checked (row 219 goes red through the uncaught `ValueError` the guard exists to prevent, not through an `assert`). The harness turns bytecode caching off, because a same-length mutation (`==` to `!=`) otherwise left a stale compiled copy that failed the next control. Rows 1 to 182 were not re-measured; the full suite was green on the same tree.
 - Each mutation was applied alone, the guarding tests were run, and the tree was restored before
   the next row.
 
@@ -300,6 +300,8 @@ flowchart TB
 | 216 | `tests/pack/test_contract_resume.py::test_the_lane_contract_records_the_boot_marker_and_distrusts_an_entry_without_one` | in `lane-contract.md`: the lane contract stops saying an entry without a boot marker is not running | green | red |
 | 217 | `tests/pack/test_contract_resume.py::test_the_runner_writes_the_boot_marker_with_every_spawned_entry` | in `lane-runner.md`: the runner says an entry without a boot marker counts as running | green | red |
 | 218 | `tests/pack/test_contract_resume.py::test_assemble_writes_the_start_marker_before_it_scans_again` | in the Assemble stage: Phase 0e says to write the START entry after the next scan | green | red |
+| 219 | `tests/pack/test_resume_scan.py::test_a_boot_marker_that_does_not_parse_is_not_the_same_boot` | in `resume-scan.py`: a malformed Windows boot marker raises instead of being treated as another boot | green | red |
+| 220 | `tests/pack/test_resume_scan.py::test_a_boot_marker_that_does_not_parse_is_not_the_same_boot` | in `resume-scan.py`: a malformed Windows boot marker matches the current boot | green | red |
 
 ## 📝 Notes on Specific Rows
 

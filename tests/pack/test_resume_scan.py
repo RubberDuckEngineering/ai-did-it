@@ -547,3 +547,27 @@ def test_the_script_runs_as_a_program_and_its_exit_code_is_the_check(tmp_path):
 
     assert run.returncode == 1
     assert run.stdout == "RESUME l1-a draft cut-off=1\n"
+
+
+def test_a_boot_marker_that_does_not_parse_is_not_the_same_boot(scan):
+    assert scan._same_boot("win:abc", "win:29433333") is False
+    assert scan._same_boot("win:", "win:29433333") is False
+    assert scan._same_boot("win:29433333", "win:xyz") is False
+    assert scan._same_boot("win:29433333", "win:") is False
+
+
+def test_a_ledger_line_cut_off_mid_write_resumes_the_link_instead_of_stopping_the_scan(
+    scan, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(scan, "_boot_id", lambda: "win:29433333")
+    monkeypatch.setattr(scan, "_pid_alive", lambda pid: True)
+    lanes = tmp_path / "lanes"
+    _lane(lanes, "l1-garbled", f"SPAWNED lane=l1-garbled link=draft pid={os.getpid()} boot=win:abc")
+    _lane(lanes, "l2-truncated", f"SPAWNED lane=l2-truncated link=draft pid={os.getpid()} boot=win:")
+    _lane(lanes, "l3-intact", f"SPAWNED lane=l3-intact link=draft pid={os.getpid()} boot=win:29433333")
+
+    assert scan.scan(lanes) == [
+        "RESUME l1-garbled draft cut-off=1",
+        "RESUME l2-truncated draft cut-off=1",
+        "RUNNING l3-intact draft",
+    ]

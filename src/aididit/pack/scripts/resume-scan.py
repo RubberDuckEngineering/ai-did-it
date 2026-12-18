@@ -140,11 +140,15 @@ def _boot_id(platform: str | None = None, kernel32=None, now: Callable[[], float
 
 def _same_boot(recorded: str, current: str) -> bool:
     """Whether a recorded marker is from the current boot. A Windows boot time is measured, so allow
-    a minute of drift; every other marker must match exactly. No marker never matches."""
+    a minute of drift; every other marker must match exactly. No marker, and a marker that does not parse
+    (a ledger line cut off mid-write), never matches, so the link is resumed instead of the scan crashing."""
     if not recorded or not current:
         return False
     if recorded.startswith(WINDOWS_PREFIX) and current.startswith(WINDOWS_PREFIX):
-        gap = abs(int(recorded[len(WINDOWS_PREFIX) :]) - int(current[len(WINDOWS_PREFIX) :]))
+        try:
+            gap = abs(int(recorded[len(WINDOWS_PREFIX) :]) - int(current[len(WINDOWS_PREFIX) :]))
+        except ValueError:
+            return False
         return gap <= WINDOWS_TOLERANCE_MINUTES
     return recorded == current
 
