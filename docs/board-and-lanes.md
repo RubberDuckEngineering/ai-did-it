@@ -167,6 +167,31 @@ your endpoint. Measure at a few lane counts before you raise the batch size.
 The aggregate report, and the orchestrator resume file, list every lane that was resumed and what was
 redone.
 
+## 💾 Saving Work Off the Machine
+
+Iterate used to push once, at the end, so a lost disk before then lost every committed task. It now
+pushes after each task's commit, and once before the first task so Draft's spec, plan and tasks are
+saved too. A lost machine then costs at most the task in progress. A person starts Iterate again on a
+fresh clone: it finds the lane's branch on the remote, reads the `[X]` boxes in `tasks.md` and
+carries on at the first unfinished task, with no handoff note needed. (Rebuilding whole lanes
+automatically from remote branches is a separate piece of work.)
+
+The push is a small shipped script, `scripts/push-branch.py`. It pushes the current branch by name and
+nothing else, never forces, never merges, and refuses the remote's default branch and a detached
+HEAD. If the remote is unreachable it records the failure in the lane ledger and the lane carries on:
+the next push carries every unpushed commit. If the remote has diverged it stops and asks. It runs the
+project's `push.gates` first and halts if one fails or times out; with no gate configured it refuses
+to push until the project sets one or opts out with `push.allow_ungated: true`.
+
+**What does a push cost before a pull request exists?** That depends on the target repository's
+workflows, not on the pack. Read the `on:` block of each workflow. If it only lists `pull_request`
+(and pushes to the default branch), a push to a lane branch starts nothing until the PR opens, and the
+cost is 0 minutes. If a workflow also runs on every `push`, each task push starts it. Count
+pushes per story times minutes per run: a story of ten tasks pushes eleven times, so a 20-minute workflow adds
+about 220 minutes. [Inference: an arithmetic example, not a measurement of any repository.] A measured
+case, in generic terms: a repository whose CI ran on `pull_request` and on pushes to its default
+branch only started no run for a lane branch until the PR opened.
+
 ## 🗃️ What Lives Where
 
 ```mermaid
@@ -198,3 +223,4 @@ flowchart TB
 - `inline` works everywhere; `claude` and `claude-remote` give each link a fresh context.
 - Every spawned link is checked for a live pid and logged. An invisible lane counts as a failed lane.
 - A cut-off lane is resumed from its ledger in small batches, and asked about after a second cut-off.
+- Every finished task is pushed, so a lost machine costs at most one task; a push never forces and never goes to the default branch.

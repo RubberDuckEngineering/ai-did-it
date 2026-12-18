@@ -99,6 +99,8 @@ A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no 
 
 `boot=` is this machine's boot marker, printed by `python .specify/extensions/aididit/scripts/resume-scan.py --boot-id`; leave the field out if that prints nothing. After a reboot the recorded pid can belong to an unrelated process, so the resume check counts a link as running only when its `SPAWNED` entry's `boot=` matches the current boot and the pid is alive. A `SPAWNED` entry with no `boot=` (older, or written where the marker is unavailable) is treated as not running.
 
+Iterate also appends `PUSHED`, `PUSHFAIL`, `PUSHREJECTED`, `PUSHBLOCKED` and `PUSHREFUSED` entries through `scripts/push-branch.py`, in the same shape (`link=iterate branch=<branch> sha=<sha> reason=<word>`; a `PUSHED` entry ends `gate=<gate names>`, or `gate=none` for a push the project allowed without a gate). They record whether each finished task reached the remote; the resume scan ignores them.
+
 A link with a `SPAWNED` or `START` entry and no later `FINISH` was cut off. A `FINISH` whose next link has no `SPAWNED` or `START` after it is a handoff that never fired.
 
 ### Handoff note format

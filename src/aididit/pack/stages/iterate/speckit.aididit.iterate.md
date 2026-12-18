@@ -49,10 +49,13 @@ Most of Iterate is mechanical. Decision points: intent confirmation (Step 1), th
 > Report: "Validating prerequisites..."
 
 1. **Repository and config** as in Draft Step 0: git root, `origin`, `.specify/`, `.specify/extensions/aididit/aididit-config.yml`.
-2. **Spec artifacts.** `specs/<feature>/` and `specs/<feature>/tasks.md` must exist. If not, **STOP**: run `__SPECKIT_COMMAND_AIDIDIT_DRAFT__` first.
+2. **Spec artifacts.** `specs/<feature>/` and `specs/<feature>/tasks.md` must exist. If the working tree has none, check the remote before you stop, because the machine may have been lost or replaced after earlier tasks were pushed (**fresh clone**):
+   - `git ls-remote --heads origin '<item-id>-*'` names the lane's branch. Fetch it and check it out: `git fetch origin <branch>` then `git switch -c <branch> --track origin/<branch>`.
+   - `python .specify/extensions/aididit/scripts/resume-point.py --tasks specs/<feature>/tasks.md` prints the first unfinished task, for example `NEXT T003 done=2 total=4`, from the `[X]` boxes that travelled on the branch, so no handoff note is needed. Take that task next; do not redo the finished ones.
+   - Only if the remote has no such branch, **STOP**: run `__SPECKIT_COMMAND_AIDIDIT_DRAFT__` first.
 3. **Git host CLI.** `gh auth status` must pass (or the equivalent CLI if `origin` is not GitHub). Without it Phase 3 cannot open the PR: **STOP** now rather than after the work.
 4. **Branch.** `git branch --show-current` must match the branch named in the handoff note (with no note, the feature's `<item-id>-<slug>`). Mismatch: in a lane, **STOP**; invoked directly, ask the human whether to switch or continue, and record the answer.
-5. **Lane or direct**, and **resume point**: read the handoff note if there is one. If tasks are already marked `[X]`, or an Iterate entry exists in `decisions.md`, resume from the first unfinished task instead of starting over. If a handoff note addressed to Deliver already exists, you are a duplicate: stop and report.
+5. **Lane or direct**, and **resume point**: read the handoff note if there is one. If tasks are already marked `[X]`, or an Iterate entry exists in `decisions.md`, resume from the first unfinished task instead of starting over (on a fresh clone the boxes come from the remote branch, item 2). If a handoff note addressed to Deliver already exists, you are a duplicate: stop and report.
 
 ---
 
@@ -68,6 +71,8 @@ State in three lines: which spec, how many tasks (and how many already `[X]`), a
 
 > Report: "Beginning the TDD loop..."
 
+**Before the first task, push once.** Draft commits its artifacts on the lane branch and never pushes them, so until now the spec, plan and tasks exist only on this machine. Run the push command below now; a lost machine then costs no more than one task, Draft's work included.
+
 Execute `tasks.md` in its dependency order, as `__SPECKIT_COMMAND_IMPLEMENT__` would, but one task at a time under this cycle (`.specify/extensions/aididit/shared/disciplines/tdd.md`):
 
 1. **Red.** Write the failing test. Run it. Record the failure message you saw. A test that has never been seen failing has not been shown to test anything.
@@ -75,6 +80,26 @@ Execute `tasks.md` in its dependency order, as `__SPECKIT_COMMAND_IMPLEMENT__` w
 3. **Refactor.** Clean names and structure, remove duplication (`.specify/extensions/aididit/shared/disciplines/clean-code.md`); the suite stays green.
 4. **Mark the task `[X]`** in `tasks.md`.
 5. **Commit** (Phase 2 rules).
+6. **Push** the commit (Pushing after each task, below). A task is finished when it is pushed, not when it is committed.
+
+### Pushing after each task
+
+Run, from the lane worktree, after every task's commit:
+
+```
+python .specify/extensions/aididit/scripts/push-branch.py --ledger .specify/aididit/lanes/<lane-id>/ledger.md
+```
+
+It pushes the current branch by name (`git push [-u] origin <branch>`), never anything else, and appends one line to the ledger. Before you run it, run the pack's secret scan on the unpushed commits (`.specify/extensions/aididit/shared/disciplines/prompt-crafting.md`, Secret scan before persisting): a finding is a hard halt, not a record-and-continue. The script then runs the project's push gates (`push.gates` in `aididit-config.yml`, each an argument list, with a timeout) and halts the same way if one fails. It refuses the remote's default branch and a detached HEAD, never forces, and never merges.
+
+| Exit | Meaning | Do |
+|---|---|---|
+| `0` | Pushed (`PUSHED`), or the remote was unreachable or failed transiently (`PUSHFAIL`) | Carry on to the next task. A recorded `PUSHFAIL` needs nothing else: the next push carries it, with every other unpushed commit |
+| `3` | The remote rejected the push (it diverged), the failure was not a recognised transient one, or the branch was refused (`PUSHREJECTED`, `PUSHREFUSED`) | **Stop and ask the human.** Never force, never merge automatically, never push another branch to get round it |
+| `4` | A gate failed, timed out or is missing, or the push setting is malformed (`PUSHBLOCKED`) | **Hard halt.** Nothing was pushed. Fix the finding, not the gate; with no gate configured the push is refused until the project sets one or opts out with `push.allow_ungated: true` (every ungated push is then recorded `gate=none`) |
+| `5` | With `--strict`, the push failed transiently | **Stop** (Phase 3 only): the PR cannot open without the push |
+
+The gate's own output is never printed or recorded, only its name and exit code, so a scanner cannot echo a secret into the ledger.
 
 ### Per-task gates
 
@@ -135,7 +160,7 @@ If the work will not fit in one session, stop at a task boundary with a clean tr
 
 1. **Reconcile the Definition-of-Done checkboxes** in `tasks.md` before pushing: tick each one the work genuinely satisfies, and leave the rest with a reason. `grep -c '^- \[ \]' specs/<feature>/tasks.md` tells you what is open. A box ticked to appease a gate is a false delivery signal.
 2. **Merge the default branch:** `git fetch origin && git merge origin/<delivery.default_branch>`; resolve conflicts; re-run every gate (tests, coverage, linters, scanners). If a lockfile changed, reinstall dependencies first.
-3. **Push:** `git push -u origin <branch>` on the first push, `git push` after.
+3. **Push** with the same command as after each task, plus `--strict`: `python .specify/extensions/aididit/scripts/push-branch.py --ledger .specify/aididit/lanes/<lane-id>/ledger.md --strict`. A failed push now stops the lane (exit `5`), because the PR cannot open without it.
 4. **Open the PR** with `__SPECKIT_COMMAND_AIDIDIT_PR-PREP__`, which composes the body from `spec.md`, `tasks.md` and `evidence.md` and opens it with `gh pr create --title "<conventional title>" --body-file <path>` (write the body to a temporary file outside the repository, or to a git-ignored path). The body links the work item, summarises the acceptance criteria and their tests, includes the kill-test table, and, if the diff changes rendered UI, embeds before/after screenshots or says `No visual change — <reason>`.
 5. Record the PR URL. Move the work item to **In Review** via the board adapter (`move_in_review`), with a comment linking the PR.
 
@@ -153,7 +178,7 @@ The same budgeted loop as Draft Phase 5, now comparing the code as shipped again
 4. **Order heavy runs** as coverage, then the last sweep round, then the full suite. An analyze fix after implementation reopens coverage before the next sweep round.
 5. **Exit** after a round with no CRITICAL or HIGH finding, or at `loops.analyze_max_rounds`. Fix the mechanical leftovers directly (`panel-guide.md` P1). The panel then rules **once**, in one decision round (`panel-guide.md` P4), on every judgement finding left: **fix now** (only if it would make the build wrong or untestable), **accept with a note**, or **follow-up work item**. No further rounds. A red test or a coverage gap is never accepted with a note; the budget changes how findings are handled, not the quality bar. After applying the fix-now items, re-run the gates they touch (the kill rows of any changed asserting file, coverage, the full suite) and grep every changed id across `specs/<feature>/`. That is a check, not another round.
 
-Record per-round counts in `spec.md` and the handoff note. Push the fixes.
+Record per-round counts in `spec.md` and the handoff note. Push the fixes with the push command (Pushing after each task).
 
 ---
 
@@ -161,7 +186,7 @@ Record per-round counts in `spec.md` and the handoff note. Push the fixes.
 
 Run the retro per `.specify/extensions/aididit/shared/retro.md`, unconditionally, into `<retro.directory>/`. Iterate-specific things to look for: tests written after their code, missed branches, double-fidelity problems, guards that could not fail or could not pass, commit-format drift, PR-body friction, analyze findings that recurred two or more times (candidates for Tidy to graduate into rules).
 
-Commit the retro file (`chore(retro): iterate-stage retro for <item-ref>`, the retro commit subject in `retro.md`) and push. Uncommitted retro output is a **STOP**. Proposed edits to the constitution, instruction files or pack files go into the handoff note for Tidy to file as work items, never into the files themselves.
+Commit the retro file (`chore(retro): iterate-stage retro for <item-ref>`, the retro commit subject in `retro.md`) and push it with the push command. Uncommitted retro output is a **STOP**. Proposed edits to the constitution, instruction files or pack files go into the handoff note for Tidy to file as work items, never into the files themselves.
 
 ---
 
@@ -188,6 +213,8 @@ Commit the retro file (`chore(retro): iterate-stage retro for <item-ref>`, the r
 | Test framework will not run | Not installed, wrong invocation | **STOP** the loop; report what was tried. |
 | A guard will not go red under any outside mutation | It asserts nothing the code controls | Rewrite the guard; do not record the row as killed. |
 | A guard is red on the clean tree | It cannot pass by construction | Fix the guard before claiming it. |
+| `push-branch.py` exits `3` | The remote diverged, the failure is unrecognised, or the branch is the default or detached | **Stop and ask.** Never force or merge automatically. |
+| `push-branch.py` exits `4` | A push gate failed, timed out or is missing, or the setting is malformed | **Hard halt.** Nothing was pushed; fix the finding. |
 | `gh pr create` fails | Auth expired, network, bad body path | Report the error, retry once, then hand the human the exact command. |
 | Analyze still finding at the cap | Noise floor reached | Panel rules once; apply fix-now items; hand off. CRITICAL or HIGH it cannot settle: **STOP**. |
 | Context running out | `tasks.md` too large for one session | Mid-Iterate handoff to Iterate. |
@@ -200,6 +227,7 @@ Commit the retro file (`chore(retro): iterate-stage retro for <item-ref>`, the r
 - [ ] Every new guard has a kill row with a green control and an observed red under a named outside mutation.
 - [ ] Every faked third-party behaviour cites the installed version whose source was read.
 - [ ] All commits are Conventional Commits; doc and evidence changes rode with their code.
+- [ ] Every finished task was pushed (`PUSHED` in the ledger, or a recorded `PUSHFAIL` repaired by a later push).
 - [ ] PR is open; work item is In Review.
 - [ ] Post-implementation analyze closed within budget, per-round counts recorded, every remaining finding carries one panel ruling.
 - [ ] Retro written, committed and pushed; `git status --short` is empty.

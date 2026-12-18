@@ -153,6 +153,9 @@ reviewed or endorsed this project.
 | `lanes.runner` | `inline` | `inline` (current session runs each link, works with every agent), `claude` (detached headless sessions), `claude-remote` (sessions you can watch and steer from Claude Desktop or mobile) |
 | `lanes.max_parallel` | `3` | Lane cap for one Assemble run, a work-in-progress limit ([Little](docs/sources.md#little-1961)) |
 | `lanes.resume_batch_size` | `2` | Cut-off lanes Assemble restarts at a time after a reboot or crash; never above `lanes.max_parallel` |
+| `push.gates` | `[]` | Commands (argument lists, on one line of JSON) that must pass before every push of a task; none means pushes are refused |
+| `push.allow_ungated` | `false` | `true` lets pushes go with no gate; each is recorded as `gate=none` |
+| `push.gate_timeout_seconds` | `120` | How long a gate may run; a timeout counts as a failed gate |
 | `panel.practitioners` | Beck, Fowler, Farley, Dahan, Martin | Who sits on the panel |
 | `loops.clarify_max_rounds` / `loops.analyze_max_rounds` | `3` / `3` | Loop budgets |
 | `delivery.merge` | `human` | `auto` turns on Full Auto Mode: the Deliver link merges its own PR once every check is green and every thread resolved |
