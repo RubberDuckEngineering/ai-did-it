@@ -192,3 +192,34 @@ def test_the_template_shows_a_gate_that_scans_only_the_range_being_pushed():
     assert "--log-opts={range}" in text
     assert "[Unverified" in text
     assert yaml.safe_load(text)["push"]["gates"] == []
+
+
+def test_the_template_and_the_readme_show_a_gate_that_carries_its_own_name():
+    template = _text(CONFIG)
+    row = next(line for line in README.read_text(encoding="utf-8").splitlines() if "`push.gates`" in line)
+
+    assert '{"name": "secret-scan", "argv": ["python", "scripts/scan.py"]}' in template
+    assert "gate=python" in template and "first 40 characters" in template
+    assert '{"name": ..., "argv": [...]}' in row
+    assert yaml.safe_load(template)["push"]["gates"] == []
+    assert _script("push-branch").push_config(template).gates == []
+
+
+def test_the_lane_contract_says_every_ledger_value_from_outside_is_reduced_to_safe_characters():
+    entries = _section(_text(CONTRACT), "### Entry lines")
+
+    assert "**One line, safe fields.**" in entries
+    assert "`A-Z a-z 0-9 . _ / + : @ -`" in entries
+    assert "with one shared function" in entries
+    assert "cuts it to 100 characters (a gate's name to 40)" in entries
+    assert "the real branch name (`HEAD` only for a detached HEAD" in entries
+    assert "`^[a-z0-9][a-z0-9-]{0,62}$`" in entries
+
+
+def test_the_guide_says_a_gate_can_be_named_and_that_ledger_names_are_made_safe():
+    section = _section(GUIDE.read_text(encoding="utf-8"), "## 💾 Saving Work Off the Machine")
+
+    assert '{"name": "secret-scan", "argv": [...]}' in section
+    assert "recorded under that name" in section
+    assert "A refused push records the real branch name" in section
+    assert "can never add a line" in section

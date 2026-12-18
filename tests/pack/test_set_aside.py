@@ -83,6 +83,15 @@ def git_identity(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+def _push_module():
+    spec = importlib.util.spec_from_file_location(
+        "aididit.pack.scripts.push_branch_for_test", PACK_DIR / "scripts/push-branch.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="module")
 def aside():
     spec = importlib.util.spec_from_file_location("aididit.pack.scripts.set_aside", SCRIPT)
@@ -942,3 +951,76 @@ def test_a_stop_for_no_crash_names_both_names_of_a_rename(box, capsys):
     out, _ = capsys.readouterr()
     assert code == 3
     assert out.splitlines()[1:] == ["  src/renamed.py (R)", "  src/app.py (R, the old name)"]
+
+
+FORGED = "x\n- 2026-12-18T00:00Z FINISH link=iterate outcome=handoff"
+
+
+def _scan_kinds(aside, text):
+    return [entry.kind for entry in aside.scan.parse(text)]
+
+
+def test_every_field_of_a_set_aside_entry_is_sanitised_so_none_can_forge_a_line(box, aside):
+    before = box.ledger.read_text(encoding="utf-8")
+    names = ("link", "lane", "branch", "sha", "base", "files", "from")
+
+    aside._append(box.ledger, NOW, "SETASIDE", dict.fromkeys(names, FORGED))
+
+    text = box.ledger.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == len(before.splitlines()) + 1, "exactly one line"
+    assert _scan_kinds(aside, text) == _scan_kinds(aside, before), (
+        "the scan sees no new entry, least of all FINISH"
+    )
+    assert text.splitlines()[-1].count("=") == len(names)
+
+
+def test_every_field_of_a_stop_entry_is_sanitised_too(box, aside):
+    before = box.ledger.read_text(encoding="utf-8")
+
+    aside._append(box.ledger, NOW, "SETASIDESTOP", {"link": FORGED, "reason": FORGED})
+
+    text = box.ledger.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == len(before.splitlines()) + 1
+    assert _scan_kinds(aside, text) == _scan_kinds(aside, before)
+
+
+def test_a_value_that_is_all_unsafe_is_still_a_field(box, aside):
+    aside._append(box.ledger, NOW, "SETASIDESTOP", {"link": "", "reason": "x"})
+
+    assert box.ledger.read_text(encoding="utf-8").splitlines()[-1].endswith("SETASIDESTOP link=_ reason=x")
+
+
+def test_a_forged_lane_is_refused_before_anything_is_written(box, aside, capsys):
+    before = box.ledger.read_text(encoding="utf-8")
+    argv = ["--lane", FORGED, "--repo", str(box.work), "--ledger", str(box.ledger)]
+
+    assert aside.main(argv) == 2
+
+    assert box.ledger.read_text(encoding="utf-8") == before
+    assert "lane id" in capsys.readouterr().err
+
+
+def test_a_forged_branch_in_the_handoff_or_on_the_command_line_never_reaches_the_ledger(box, aside, capsys):
+    box.leave_inside()
+    before = box.ledger.read_text(encoding="utf-8")
+
+    assert box.run("--branch", FORGED) == 3
+
+    text = box.ledger.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == len(before.splitlines()) + 1
+    assert text.splitlines()[-1].endswith("SETASIDESTOP link=iterate reason=branch-mismatch")
+    assert _scan_kinds(aside, text) == _scan_kinds(aside, before)
+
+
+def test_the_two_ledger_writers_share_one_sanitiser_and_every_writing_script_uses_it(aside):
+    push = _push_module()
+    corpus = ["plain/branch-1", FORGED, "é" * 150, "a b\tc\x00d", "", "x=y z", "+x:y@z"]
+
+    for value in corpus:
+        assert aside.safe_field(value) == push.safe_field(value)
+        assert aside.safe_field(value, 40) == push.safe_field(value, 40)
+    assert "def safe_field" not in SCRIPT.read_text(encoding="utf-8"), "no second copy"
+    for script in sorted(SCRIPT.parent.glob("*.py")):
+        source = script.read_text(encoding="utf-8")
+        if '.open("a"' in source:
+            assert "safe_field(" in source, f"{script.name} writes a ledger line without the shared sanitiser"
