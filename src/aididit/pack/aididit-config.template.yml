@@ -41,6 +41,11 @@ push:
   # and any {range} in its arguments hold <upstream>..<branch>. A gate that scans only that range
   # stays fast, for example [["gitleaks", "git", "--redact", "--no-banner", "--log-opts={range}"]]
   # [Unverified: check the flags against the gitleaks version you install].
+  # The lane ledger names a gate by its program (`gate=gitleaks`). A script run through an interpreter
+  # would show as `gate=python`, so a gate can carry its own name, next to the plain form:
+  # [{"name": "secret-scan", "argv": ["python", "scripts/scan.py"]}, ["gitleaks", "detect"]].
+  # A name is any non-empty text; the ledger keeps its first 40 characters of A-Z a-z 0-9 . _ / + : @ -
+  # and writes `_` for the rest.
   gates: []
   # With no gate above, Iterate's pushes are refused. Set true only after deciding the project wants
   # to push without a scan; every ungated push is then recorded in the lane ledger as gate=none.

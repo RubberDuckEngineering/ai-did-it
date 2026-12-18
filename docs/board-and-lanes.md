@@ -176,7 +176,7 @@ fresh clone: it finds the lane's branch on the remote, reads the `[X]` boxes in 
 carries on at the first unfinished task, with no handoff note needed. (Rebuilding whole lanes
 automatically from remote branches is a separate piece of work.)
 
-The push is a small shipped script, `scripts/push-branch.py`. It pushes the current branch by name and
+The push is a small shipped script, `scripts/push-branch.py`. The ledger names each gate it ran: by default the program (`gate=gitleaks`), which for a script run through an interpreter would only say `python`, so a gate in `push.gates` can be written `{"name": "secret-scan", "argv": [...]}` and is then recorded under that name. A refused push records the real branch name, and every name that reaches a ledger line is reduced to safe characters first, so a branch or gate name can never add a line. It pushes the current branch by name and
 nothing else, never forces, never merges, and refuses the remote's default branch and a detached
 HEAD. If the remote is unreachable it records the failure in the lane ledger and the lane carries on:
 the next push carries every unpushed commit. If the remote has diverged it stops and asks. It runs the

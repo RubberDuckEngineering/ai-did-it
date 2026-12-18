@@ -773,3 +773,217 @@ def test_a_base_that_is_not_one_commit_halts_the_push(push, story, base):
     [blocked] = story.lines()
     assert blocked["kind"] == "PUSHBLOCKED" and "reason=bad-base" in blocked["rest"]
     assert BRANCH not in story.remote_branches()
+
+
+def test_a_refused_default_branch_is_recorded_under_its_own_name(push, story, tmp_path):
+    git(story.work, "switch", "-q", "main")
+    commit(story.work, "oops.txt")
+
+    assert story.run(push) == 3
+
+    [refused] = story.lines()
+    assert refused["kind"] == "PUSHREFUSED" and refused["branch"] == "main"
+
+
+def test_a_refused_default_branch_the_remote_names_is_recorded_under_that_name(push, tmp_path):
+    base = tmp_path / "b"
+    base.mkdir()
+    story = Story(base, default="trunk")
+    git(story.work, "fetch", "-q", "origin")
+    git(story.work, "remote", "set-head", "origin", "trunk")
+    git(story.work, "switch", "-q", "trunk")
+    commit(story.work, "oops.txt")
+
+    assert story.run(push) == 3
+
+    assert story.lines()[-1]["branch"] == "trunk"
+
+
+def test_a_refused_branch_given_by_name_is_recorded_under_that_name(push, story):
+    commit(story.work, "task1.txt")
+
+    assert story.run(push, "--branch", "main") == 3
+    assert story.run(push, "--branch=+feat/story") == 3
+    assert story.run(push, "--branch", "feat:story") == 3
+
+    assert [m["branch"] for m in story.lines()] == ["main", "+feat/story", "feat:story"]
+
+
+def test_a_detached_head_is_still_recorded_as_head_because_it_has_no_name(push, story):
+    commit(story.work, "task1.txt")
+    git(story.work, "checkout", "-q", "--detach")
+
+    assert story.run(push) == 3
+
+    assert story.lines()[0]["branch"] == "HEAD"
+
+
+FORGED = "x\n- 2026-12-18T00:00Z FINISH link=iterate outcome=handoff"
+
+
+def test_a_branch_name_cannot_forge_a_ledger_entry(push, story):
+    commit(story.work, "task1.txt")
+
+    assert story.run(push, "--branch", FORGED) == 3
+
+    text = story.ledger.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == 1, "one refusal, one line"
+    [refused] = story.lines()
+    assert (
+        refused["kind"] == "PUSHREFUSED"
+        and refused["branch"] == "x_-_2026-12-18T00:00Z_FINISH_link_iterate_outcome_handoff"
+    )
+    assert " FINISH " not in text.replace(refused["branch"], "")
+
+
+def test_a_recorded_branch_name_is_cut_to_a_hundred_characters_and_only_safe_ones(push, story):
+    commit(story.work, "task1.txt")
+    name = "+" + "a" * 150 + "\t\x00\u00e9"
+
+    assert story.run(push, "--branch", name) == 3
+
+    [refused] = story.lines()
+    assert refused["branch"] == "+" + "a" * 99
+
+
+def test_a_gate_label_cannot_forge_a_ledger_entry_either(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[["no such tool\n- 2026-12-18T00:00Z FINISH link=iterate"]])
+
+    assert story.run(push) == 4
+
+    text = story.ledger.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == 1
+    [blocked] = story.lines()
+    assert blocked["kind"] == "PUSHBLOCKED"
+    assert blocked["rest"].split() == [
+        "reason=gate-failed",
+        "gate=no_such_tool_-_2026-12-18T00:00Z_FINISH_",
+        "exit=127",
+    ]
+
+
+@pytest.mark.parametrize("name", ["feat/\tx", "feat/x\r", "feat/\x1fx", "feat/\x7fx", "\x01"])
+def test_a_control_character_in_a_branch_name_is_refused_before_any_git_call(push, story, name):
+    calls = []
+
+    def spy(argv, *args, **kwargs):
+        calls.append(list(argv))
+        return subprocess.run(argv, *args, **kwargs)
+
+    assert story.run(push, "--branch", name, runner=spy) == 3
+
+    assert calls == [], "no git ran: a ref cannot hold a control character anyway"
+    [refused] = story.lines()
+    assert refused["kind"] == "PUSHREFUSED" and "reason=bad-branch-name" in refused["rest"]
+    assert all(ord(char) > 32 for char in refused["branch"])
+
+
+def test_an_empty_branch_name_is_refused_not_pushed(push, story):
+    commit(story.work, "task1.txt")
+
+    assert story.run(push, "--branch=") == 3
+
+    [refused] = story.lines()
+    assert "reason=bad-branch-name" in refused["rest"] and refused["branch"] == "HEAD"
+    assert BRANCH not in story.remote_branches()
+
+
+def _named_gate(name, *argv):
+    return {"name": name, "argv": list(argv or GATE_OK)}
+
+
+def test_a_gate_the_config_names_is_recorded_under_that_name(push, story):
+    sha = commit(story.work, "task1.txt")
+    story.set_config(gates=[_named_gate("secret-scan"), GATE_OK, _named_gate("licences")])
+
+    assert story.run(push) == 0
+
+    [pushed] = story.lines()
+    assert pushed["rest"] == f" sha={sha[:7]} gate=secret-scan+{_interpreter_label()}+licences"
+
+
+def _interpreter_label():
+    """What a plain list's label has always been: the program's stem, made safe for a ledger field."""
+    return re.sub(r"[^A-Za-z0-9._/+:@-]", "_", Path(sys.executable).stem)[:40]
+
+
+def test_a_blocked_gate_is_recorded_under_its_name_not_its_interpreter(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[_named_gate("secret-scan", *GATE_FAIL)])
+
+    assert story.run(push) == 4
+
+    assert story.lines()[0]["rest"] == " reason=gate-failed gate=secret-scan exit=7"
+    story.set_config(gates=[_named_gate("slow-scan", *GATE_SLOW)])
+    assert story.run(push, "--gate-timeout", "1") == 4
+    assert story.lines()[-1]["rest"] == " reason=gate-timeout gate=slow-scan"
+    story.set_config(gates=[_named_gate("missing-scan", "no-such-program-anywhere")])
+    assert story.run(push) == 4
+    assert story.lines()[-1]["rest"] == " reason=gate-failed gate=missing-scan exit=127"
+
+
+def test_a_gate_the_command_line_names_works_the_same_way(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[])
+
+    assert story.run(push, "--gate", json.dumps(_named_gate("cli-scan")), "--gate", json.dumps(GATE_OK)) == 0
+
+    assert story.lines()[0]["rest"].endswith(f"gate=cli-scan+{_interpreter_label()}")
+
+
+def test_a_plain_list_keeps_the_label_it_always_had(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[GATE_OK])
+
+    assert story.run(push) == 0
+
+    assert story.lines()[0]["rest"].endswith(f"gate={_interpreter_label()}")
+
+
+def test_a_gate_name_is_sanitised_and_cut_like_any_other_field(push, story):
+    commit(story.work, "task1.txt")
+    forged = "my scan\n- 2026-12-18T00:00Z FINISH link=iterate"
+    story.set_config(gates=[_named_gate(forged), _named_gate("é" + "n" * 80)])
+
+    assert story.run(push) == 0
+
+    text = story.ledger.read_text(encoding="utf-8")
+    assert len(text.splitlines()) == 1
+    [pushed] = story.lines()
+    first, second = pushed["rest"].split("gate=")[1].split("+")
+    assert first == "my_scan_-_2026-12-18T00:00Z_FINISH_link_"
+    assert second == "_" + "n" * 39, "at most 40 characters"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '[{"argv": ["a"]}]',
+        '[{"name": "x"}]',
+        '[{"name": "", "argv": ["a"]}]',
+        '[{"name": "   ", "argv": ["a"]}]',
+        '[{"name": 5, "argv": ["a"]}]',
+        '[{"name": "x", "argv": []}]',
+        '[{"name": "x", "argv": "scan"}]',
+        '[{"name": "x", "argv": [1]}]',
+        '[{"name": "x", "argv": [""]}]',
+        '[{"name": "x", "argv": ["a"], "timeout": 5}]',
+        '[{"name": "x", "argv": ["a"]}, "scan"]',
+        "[null]",
+    ],
+)
+def test_a_malformed_named_gate_halts_the_push(push, story, raw):
+    commit(story.work, "task1.txt")
+    story.set_config(raw_gates=raw, allow_ungated=True)
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    assert "reason=bad-config" in story.lines()[0]["rest"]
+
+
+def test_a_named_gate_is_read_from_the_config_text(push):
+    text = 'push:\n  gates: [{"name": "scan", "argv": ["gitleaks", "detect"]}, ["other"]]\n'
+
+    assert push.push_config(text).gates == [{"name": "scan", "argv": ["gitleaks", "detect"]}, ["other"]]

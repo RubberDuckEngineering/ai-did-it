@@ -95,6 +95,7 @@ def _load(name: str):
 
 
 scan = _load("resume-scan")
+safe_field = _load("push-branch").safe_field  # one function for every script that writes a ledger line
 
 
 PLACEHOLDER = re.compile(r"^[<{]|^none$", re.IGNORECASE)
@@ -317,10 +318,13 @@ def _stamp(now: datetime) -> str:
     return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
 
 
-def _append(ledger: Path, now: datetime, kind: str, rest: str) -> None:
+def _append(ledger: Path, now: datetime, kind: str, fields: dict[str, object]) -> None:
+    """One ledger line. Every value is reduced to a safe field first (`push-branch.py`'s `safe_field`), so a
+    value that came from outside, such as a branch name, can never add a field or a line."""
+    pairs = " ".join(f"{key}={safe_field(str(value)) or '_'}" for key, value in fields.items())
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with ledger.open("a", encoding="utf-8") as handle:
-        handle.write(f"- {_stamp(now)} {kind} {rest}\n")
+        handle.write(f"- {_stamp(now)} {kind} {pairs}\n")
 
 
 def _crash_state(ledger: Path) -> tuple[str, str]:
@@ -463,7 +467,7 @@ def _push(run, args, repo: Path, entry: dict[str, str], ledger: Path) -> str:
 
 
 def _stop(ledger: Path, now: datetime, link: str, stop: Stop) -> int:
-    _append(ledger, now, "SETASIDESTOP", f"link={link} reason={stop.reason}")
+    _append(ledger, now, "SETASIDESTOP", {"link": link, "reason": stop.reason})
     print(f"STOP {stop.reason}")
     for line in stop.details:
         print(line)
@@ -499,8 +503,8 @@ def _set_aside(args, run, now: datetime) -> int:
         sha = _move(run, repo, args.lane, link, lane_branch, crash, files, _staged_away(changes))
     except Stop as stop:
         return _stop(ledger, now, link, stop)
-    fields = f"link={link} lane={args.lane} branch={crash} sha={sha} base={base} files={len(files)}"
-    _append(ledger, now, "SETASIDE", fields + f" from={lane_branch}")
+    fields = {"link": link, "lane": args.lane, "branch": crash, "sha": sha, "base": base, "files": len(files)}
+    _append(ledger, now, "SETASIDE", {**fields, "from": lane_branch})
     try:
         if _git(run, repo, "switch", lane_branch).returncode != 0:
             raise Stop("switch-failed", [f"  the leftovers are committed on {crash} ({sha})"])

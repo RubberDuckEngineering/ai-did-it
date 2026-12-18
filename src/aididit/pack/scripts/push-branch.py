@@ -59,6 +59,9 @@ GIT_TIMEOUT = 30.0
 SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
 RANGE_PLACEHOLDER = "{range}"
 FALLBACK_DEFAULTS = ("main", "master")
+UNSAFE_FIELD = re.compile(r"[^A-Za-z0-9._/+:@-]")
+FIELD_LIMIT = 100
+LABEL_LIMIT = 40
 CONFIG_FILE = ".specify/extensions/aididit/aididit-config.yml"
 EXIT_MEANINGS = {
     0: "pushed, or an unreachable or transient failure was recorded and the lane continues",
@@ -79,17 +82,26 @@ REJECTED = re.compile(r"\[(?:remote )?rejected\]", re.IGNORECASE)
 
 
 class PushConfig(NamedTuple):
-    gates: list[list[str]]
+    gates: list
     allow_ungated: bool
     timeout: float
+
+
+def safe_field(value: str, limit: int = FIELD_LIMIT) -> str:
+    """A value fit for a ledger field: only `A-Z a-z 0-9 . _ / + : @ -`, every other character (a space,
+    a newline, `=`, a control character, anything non-ASCII) becomes `_`, at most `limit` long. A ledger
+    entry is one line of `key=value` fields, and an entry the resume scan reads decides whether a link
+    finished, so no value that came from outside may add a field or a line. `set-aside.py` uses this
+    same function."""
+    return UNSAFE_FIELD.sub("_", value)[:limit]
 
 
 class Halt(Exception):
     """A decision to stop, with the ledger line and exit code that go with it."""
 
-    def __init__(self, code: int, kind: str, rest: str, message: str):
+    def __init__(self, code: int, kind: str, rest: str, message: str, branch: str | None = None):
         super().__init__(message)
-        self.code, self.kind, self.rest = code, kind, rest
+        self.code, self.kind, self.rest, self.branch = code, kind, rest, branch
 
 
 def _value(raw: str) -> str:
@@ -124,14 +136,27 @@ def push_config(text: str) -> PushConfig:
     return PushConfig(gates, allow_ungated, timeout)
 
 
-def _gates(parsed) -> list[list[str]]:
-    ok = isinstance(parsed, list) and all(
-        isinstance(gate, list) and gate and all(isinstance(part, str) and part for part in gate)
-        for gate in parsed
-    )
-    if not ok:
-        raise ValueError("each gate must be a non-empty list of strings")
+def _argv_ok(argv) -> bool:
+    return isinstance(argv, list) and bool(argv) and all(isinstance(part, str) and part for part in argv)
+
+
+def _gate_ok(gate) -> bool:
+    """An argument list, or `{"name": <non-empty text>, "argv": <an argument list>}` and nothing else."""
+    if isinstance(gate, dict):
+        name = gate.get("name")
+        named = isinstance(name, str) and bool(name.strip())
+        return set(gate) == {"name", "argv"} and named and _argv_ok(gate["argv"])
+    return _argv_ok(gate)
+
+
+def _gates(parsed) -> list:
+    if not (isinstance(parsed, list) and all(_gate_ok(gate) for gate in parsed)):
+        raise ValueError("each gate must be an argument list, or an object with a name and an argv")
     return parsed
+
+
+def _argv(gate) -> list[str]:
+    return gate["argv"] if isinstance(gate, dict) else gate
 
 
 def classify(returncode: int, output: str) -> str:
@@ -151,7 +176,7 @@ def _record(ledger: Path, kind: str, branch: str, rest: str) -> None:
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ")
     ledger.parent.mkdir(parents=True, exist_ok=True)
     with ledger.open("a", encoding="utf-8") as handle:
-        handle.write(f"- {stamp} {kind} link=iterate branch={branch}{rest}\n")
+        handle.write(f"- {stamp} {kind} link=iterate branch={safe_field(branch) or 'HEAD'}{rest}\n")
 
 
 def _git_env() -> dict[str, str]:
@@ -186,6 +211,16 @@ def _default_branches(run, repo: Path, remote: str) -> tuple[str, ...]:
     return FALLBACK_DEFAULTS
 
 
+def _refuse_bad_name(branch: str) -> None:
+    """A name no ref can have (empty, a control character) or that could be read as a forced refspec."""
+    if not branch or any(ord(char) < 32 or ord(char) == 127 for char in branch):
+        raise Halt(3, "PUSHREFUSED", " reason=bad-branch-name", f"{branch!r} is not a branch name", branch)
+    if branch.startswith(("+", "-")) or ":" in branch:
+        raise Halt(
+            3, "PUSHREFUSED", " reason=bad-branch-name", f"{branch!r} is not a safe branch name", branch
+        )
+
+
 def _check_branch(run, repo: Path, remote: str, branch: str | None) -> str:
     if branch is None:
         current = _quick(run, repo, "symbolic-ref", "--short", "-q", "HEAD")
@@ -194,22 +229,26 @@ def _check_branch(run, repo: Path, remote: str, branch: str | None) -> str:
                 3, "PUSHREFUSED", " reason=detached-head", "HEAD is detached: not pushed, stop and ask"
             )
         branch = current.stdout.strip()
-    if branch.startswith(("+", "-")) or ":" in branch:
-        raise Halt(3, "PUSHREFUSED", " reason=bad-branch-name", f"{branch!r} is not a safe branch name")
+    _refuse_bad_name(branch)
     if branch in _default_branches(run, repo, remote):
-        raise Halt(3, "PUSHREFUSED", " reason=default-branch", f"{branch} is the default branch: not pushed")
+        raise Halt(
+            3, "PUSHREFUSED", " reason=default-branch", f"{branch} is the default branch: not pushed", branch
+        )
     return branch
 
 
-def _label(gate: list[str]) -> str:
-    return Path(gate[0]).stem or "gate"
+def _label(gate) -> str:
+    """What the ledger calls a gate: the name the project gave it, else the program's stem. Either way it
+    is a safe field, at most LABEL_LIMIT long."""
+    name = gate["name"] if isinstance(gate, dict) else Path(gate[0]).stem or "gate"
+    return safe_field(name, LABEL_LIMIT)
 
 
-def _run_gates(run, repo: Path, gates: list[list[str]], timeout: float, push_range: str) -> None:
+def _run_gates(run, repo: Path, gates: list, timeout: float, push_range: str) -> None:
     env = {**os.environ, "AIDIDIT_PUSH_RANGE": push_range}
     for gate in gates:
         name = _label(gate)
-        argv = [part.replace(RANGE_PLACEHOLDER, push_range) for part in gate]
+        argv = [part.replace(RANGE_PLACEHOLDER, push_range) for part in _argv(gate)]
         try:
             result = run(argv, cwd=repo, capture_output=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
@@ -230,7 +269,7 @@ def _run_gates(run, repo: Path, gates: list[list[str]], timeout: float, push_ran
             )
 
 
-def _gates_to_run(args, config_text: str) -> tuple[list[list[str]], float, bool]:
+def _gates_to_run(args, config_text: str) -> tuple[list, float, bool]:
     try:
         config = push_config(config_text)
         extra = [_gates([json.loads(gate)])[0] for gate in args.gate]
@@ -317,6 +356,8 @@ def main(argv: Sequence[str] | None = None, run: Callable = subprocess.run) -> i
     repo = args.repo
     branch = args.branch or "HEAD"
     try:
+        if args.branch is not None:
+            _refuse_bad_name(args.branch)
         if _quick(run, repo, "rev-parse", "--git-dir").returncode != 0:
             print(f"push-branch: not a git repository: {repo}", file=sys.stderr)
             return 2
@@ -332,7 +373,7 @@ def main(argv: Sequence[str] | None = None, run: Callable = subprocess.run) -> i
         sha = _quick(run, repo, "rev-parse", "--short=7", branch).stdout.strip()
         outcome, output = _push(run, repo, args.remote, branch, bool(upstream), args.push_timeout)
     except Halt as halt:
-        _record(args.ledger, halt.kind, branch, halt.rest)
+        _record(args.ledger, halt.kind, halt.branch or branch, halt.rest)
         print(f"push-branch: {halt}", file=sys.stderr)
         return halt.code
     if outcome == "pushed":
