@@ -47,12 +47,14 @@ Every link ends the same way, in this order:
 
 1. **Retro** (every link except Tidy, per `.specify/extensions/aididit/shared/retro.md`), and commit its tracked output.
 2. **Clean tree.** `git status --short` in the lane worktree is empty apart from runtime state (below). Retros under `retro.directory` are not exempt: each retro-running stage commits its retro by explicit path on the lane branch. Unready changes are a hard stop, never a handoff.
-3. **Write the handoff note** to `.specify/aididit/lanes/<lane-id>/handoff.md` (format in §3) and append one entry to `ledger.md`.
+3. **Write the handoff note** to `.specify/aididit/lanes/<lane-id>/handoff.md` (format in §3), then append a `FINISH` entry to `ledger.md` (format in §3, Entry lines). The `FINISH` entry says the link is done, so it comes last, after the note is on disk.
 4. **Write the next link's prompt** to `.specify/aididit/lanes/<lane-id>/<next-link>.prompt.md`, following `.specify/extensions/aididit/shared/disciplines/prompt-crafting.md`. It names the next command with its arguments from §1, points at the handoff note, and carries this contract: inline for a runner that starts a new session, or by path to the project's copy when the prompt would exceed the runner's size limit. Under `lanes.runner: inline` the same session re-reads the contract from disk, so the prompt references it by path.
 5. **Read both files back.** A note you have not re-read is an assumption.
 6. **Start the next link** per `.specify/extensions/aididit/shared/lane-runner.md`. Never ask "should I hand off?"; the handoff fires.
 
 **Handoff note first, always.** Nothing starts until the note is on disk, so a killed session never takes the lane's state with it.
+
+**Link start.** The first action of every link, before it reads or writes anything else, is to append a `START` entry to the lane's `ledger.md` (§3, Entry lines). After a reboot or crash it is how Assemble tells a link that ran from one that never began, and how it paces a restart (`lane-runner.md`, Resuming after a restart).
 
 **Runtime state.** Changes to `board.markdown_path` and anything under `.specify/aididit/lanes/` are expected runtime state, and every clean-tree gate in the pack ignores them. Lanes never commit them, the board above all: parallel lanes would each carry a board diff into their PRs, and those diffs conflict. The board has one owner, the human, who commits it when the team wants its history (or git-ignores it); Assemble's aggregate report says when it has uncommitted changes. Nothing else under `.specify/aididit/` is exempt.
 
@@ -83,6 +85,21 @@ Each lane owns one folder, `.specify/aididit/lanes/<lane-id>/`, in the primary c
 | `<link>.err.log` | the PowerShell runner only | The session's stderr |
 
 Never share a folder between lanes. Some agents grant a session access to the folder its prompt file lives in; a shared folder would hand every lane every other lane's files.
+
+### Entry lines
+
+A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no spaces, and free text may follow them. Assemble's resume check (`scripts/resume-scan.py`) reads these four kinds and ignores every other line.
+
+| Kind | Written by | Fields |
+|---|---|---|
+| `START` | the link itself, as its first action | `link=<link>` |
+| `FINISH` | the link, at transition step 3 after the handoff note is on disk | `link=<link> outcome=<outcome>`, where the outcome is `handoff` (any link handing to the next), `awaiting-merge` (Deliver, stopped at PR green under `delivery.merge: human`), `merged` (Deliver, merged under `auto`), `declined` or `discharged` (Ideate, lane ends), or `complete` (Tidy, lane ends) |
+| `SPAWNED` | whoever starts a link, the moment it starts (`lane-runner.md`, step 6) | `lane=<lane-id> link=<link> pid=<pid or inline> boot=<boot marker>` |
+| `ASKED` | Assemble, when it stops to ask the human instead of retrying | `link=<link> reason=<one word>` |
+
+`boot=` is this machine's boot marker, printed by `python .specify/extensions/aididit/scripts/resume-scan.py --boot-id`; leave the field out if that prints nothing. After a reboot the recorded pid can belong to an unrelated process, so the resume check counts a link as running only when its `SPAWNED` entry's `boot=` matches the current boot and the pid is alive. A `SPAWNED` entry with no `boot=` (older, or written where the marker is unavailable) is treated as not running.
+
+A link with a `SPAWNED` or `START` entry and no later `FINISH` was cut off. A `FINISH` whose next link has no `SPAWNED` or `START` after it is a handoff that never fired.
 
 ### Handoff note format
 

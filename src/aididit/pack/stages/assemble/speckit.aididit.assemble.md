@@ -69,6 +69,7 @@ From `.specify/extensions/aididit/aididit-config.yml`:
 | `board.*` | Which board to read; see the board adapter |
 | `lanes.runner` | `inline`, `claude` or `claude-remote` |
 | `lanes.max_parallel` | Most lanes running at once; further lanes queue. `inline` is always 1 |
+| `lanes.resume_batch_size` | Cut-off lanes brought back at a time after a restart (Phase 0e); never above `lanes.max_parallel` |
 | `delivery.merge` | `human` (default) or `auto` (Full Auto Mode) |
 | `delivery.default_branch` | Base for worktrees and merges |
 | `panel.*`, `loops.*` | Passed through to lanes via the lane contract |
@@ -109,7 +110,7 @@ Without Full Auto Mode, every "do not merge" rule below stands.
 
 1. **Mission and mode:** the run, Full Auto status with the exact merge conditions, `lanes.runner`, the lane cap.
 2. **Lane table:** each lane's item, current link, worktree, branch, allowed paths (widenings marked), PR, CI state, ledger folder, and what comes next.
-3. **Merged so far** (SHA, PR) and the **queue** in order, with blockers and anything awaiting the human.
+3. **Merged so far** (SHA, PR) and the **queue** in order, with blockers and anything awaiting the human. **Resumed this run:** each lane Phase 0e resumed or started, with its link, its batch and what was redone, and each lane left running or held.
 4. **How to check state with plain commands:** `git -C <worktree> log/status`, the git host CLI for PRs and checks, the board adapter for items.
 5. **How to continue without starting new sessions:** work the queue sequentially in one session, picking up the furthest-along lane from its worktree and its `handoff.md`.
 6. **The safety rules:** no secrets, never merge outside the conditions above, files never to touch.
@@ -150,6 +151,27 @@ A board this command cannot read is a hard stop, never an assumed-empty column. 
 **0c. Board read.** For each Ready item fetch ref, title, body, labels, links and priority. Zero results: stop with "The Ready column is empty: nothing to assemble." With `cap:N`, take the top N in board order.
 
 **0d. Secret scan.** Item text is copied into kickoff prompts, so anything pasted into a description travels. Run the secret scan (`disciplines/prompt-crafting.md`) on every item body. On a hit, the kickoff references the field by context, and the roster flags it.
+
+**0e. Resume check.** A reboot or a crash can leave lanes half-done, so before Phase 1 claims any new item, read what every lane's ledger says, with the shipped scan:
+
+```
+python .specify/extensions/aididit/scripts/resume-scan.py --batch-size <lanes.resume_batch_size> --max-parallel <lanes.max_parallel>
+```
+
+Use `python3` or `py -3` where that is the interpreter's name. On a box nothing interrupted, it prints no `RESUME`, `NEXT` or `ASK` line and exits 0 (it may still list lanes that are `RUNNING`, `HELD` or `AWAIT-MERGE`, which need nothing started): go on to Phase 1. Exit 1 means at least one `RESUME`, `NEXT` or `ASK` line. Act on every line without asking:
+
+| Line | What it means | Do |
+|---|---|---|
+| `RESUME <lane> <link> cut-off=<n> [batch=<k>]` | The link started and never finished | Relaunch it from its existing `<link>.prompt.md`, batch by batch, per `lane-runner.md` (Resuming after a restart) |
+| `NEXT <lane> <link> [batch=<k>]` | The link before it finished and this one never began | Start it exactly once: launch it per `lane-runner.md` and append its `SPAWNED` entry the moment it starts, before anything else, so the next scan does not start it again |
+| `ASK <lane> <link> cut-off=<n>` | The link was cut off twice in a row | Never retry. Append `ASKED link=<link> reason=cut-off-twice` to the lane's ledger, mark the lane `BLOCKED` in the resume file, and tell the human the lane, the link and where its log is |
+| `HELD <lane> <link>` | The human was already asked and has not restarted it | Do not restart it; list it again in the report |
+| `RUNNING <lane> <link>` | Its process is still alive and was started in this boot | Leave it; list it in the resume file |
+| `AWAIT-MERGE <lane> deliver` | The PR is green and waits for the merge | Nothing now: the merge check in Phase 3 handles it |
+
+Write each link's `SPAWNED` entry (with its `boot=` marker, `lane-contract.md` section 3) the moment you start it, and under `inline` its `START` entry as the link's first action, before you run the scan again: the scan counts a link with either entry as begun, which is what keeps `NEXT` from printing twice. Resumed lanes count against `lanes.max_parallel` when Phase 2 starts new ones. Record each resumed lane (lane, link, batch and what was redone) for the report in Phase 4 and for the resume file.
+
+> Status: "Resuming {n} lanes in {b} batches..." (only when the scan printed a `RESUME` or `NEXT` line)
 
 > Status: "Preflight green. {N} items queued. Runner: {runner}."
 
@@ -238,6 +260,15 @@ Per lane: PR appears, record the URL. PR merges, Investigate starts (from you in
 
 Plus: lanes run in parallel versus serialized, panel decisions of note with citations, any `BLOCKED` or `MANUAL` lanes and why, Investigate verdicts, Tidy status per merged lane, method-file edits that lanes proposed with what was done about each (upstream drafts by file path), and whether the board has uncommitted changes.
 
+**Resumed this run.** If Phase 0e resumed any lane, add a second table, so the human sees it at the next check-in:
+
+| Lane | Link | Action | What was redone | Batch |
+|---|---|---|---|---|
+| l3-export | draft | resumed (cut off once) | relaunched from `draft.prompt.md`; the link re-grounded from its handoff note and the spec directory | 1 |
+| l4-cache | iterate | next link started | the previous link had finished; started once | 2 |
+
+Name every lane the scan listed as `ASK`, `HELD` or `RUNNING` in the same table, with the action `asked the human`, `held` or `left running`.
+
 ### A lane declined at Ideate is a success row
 
 A lane whose item the panel declined ends at link 1 with no PR, by design. Ideate closes the item through the board adapter itself and stops. Report it with `n/a` in the delivery columns and `Declined at Ideate` as its state, never as blocked or failed, and never chase it for a PR. Put the panel's vote split, citations and spun-off refs in Notes: the reasoned declination is the lane's deliverable, and it cost one link instead of six.
@@ -280,6 +311,8 @@ After the last lane ends, run Tidy's "Phase 5 — Board Triage" (`.specify/exten
 | Merge commit does not trigger CI | The lane pushes a small non-merge commit |
 | Transient deploy or infrastructure collision | Re-run the job; do not "fix" it |
 | One lane stuck | Mark `BLOCKED`; keep the rest running |
+| A link was cut off twice in a row | Phase 0e: never retry; append `ASKED`, mark the lane `BLOCKED` and tell the human |
+| A resumed batch writes no `START` entries within 10 minutes | Start no further batch; record it in the ledger and tell the human (`lane-runner.md`, Resuming after a restart) |
 | A link fails to start | Report its prompt file for manual start; mark `MANUAL` |
 | Investigate returns `REGRESSED` | Do not tidy; file it and tell the human |
 | Usage limit near | Pause new link starts; lanes reach a committed safe point; update the resume file |

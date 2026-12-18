@@ -76,6 +76,7 @@ flowchart TB
   item, through the same kind of harness. Rows 143 to 147 edit `shared/board-adapters.md`; rows
   148 and 149 edit `templates/board.md`. No mutation edits a test. Rows 1 to 142 were not
   re-measured; the full suite was green on the same tree.
+- Rows 183 to 220 were added on 2026-12-18 with the lane resume check, through a scripted harness: each mutation edits `resume-scan.py`, a pack prompt, the config template or the README, never a test; the control ran green, the mutation ran red on an assertion failure (no collection error), and the file was restored from a byte copy and its hash checked (row 219 goes red through the uncaught `ValueError` the guard exists to prevent, not through an `assert`). The harness turns bytecode caching off, because a same-length mutation (`==` to `!=`) otherwise left a stale compiled copy that failed the next control. Rows 1 to 182 were not re-measured; the full suite was green on the same tree.
 - Each mutation was applied alone, the guarding tests were run, and the tree was restored before
   the next row.
 
@@ -263,6 +264,44 @@ flowchart TB
 | 180 | `tests/test_ci_workflows.py::test_one_test_leg_measures_every_diagram_and_cannot_skip` | the measuring step no longer requires the measurement | green | red |
 | 181 | `tests/test_ci_workflows.py::test_one_test_leg_measures_every_diagram_and_cannot_skip` | the measuring step runs without the `diagrams` group | green | red |
 | 182 | `tests/test_ci_workflows.py::test_one_test_leg_measures_every_diagram_and_cannot_skip` | the measuring step moves to the Ubuntu leg | green | red |
+| 183 | `tests/pack/test_resume_scan.py::test_a_link_that_started_and_never_finished_is_resumed` | in `resume-scan.py`: a cut-off link is reported as a missing next link instead of a resume | green | red |
+| 184 | `tests/pack/test_resume_scan.py::test_a_link_cut_off_twice_in_a_row_is_asked_about_not_retried` | in `resume-scan.py`: the retry cap is one attempt too lax: a link cut off twice is retried | green | red |
+| 185 | `tests/pack/test_resume_scan.py::test_a_delivered_lane_waits_for_the_merge_before_investigate` | in `resume-scan.py`: a Deliver that awaits the merge is treated as a handoff that never fired | green | red |
+| 186 | `tests/pack/test_resume_scan.py::test_the_batch_size_never_exceeds_the_lane_cap_and_is_at_least_one` | in `resume-scan.py`: the batch size ignores the lane cap | green | red |
+| 187 | `tests/pack/test_resume_scan.py::test_a_lane_that_was_asked_about_is_held_until_a_person_restarts_it` | in `resume-scan.py`: an ASKED entry no longer resets the cut-off count | green | red |
+| 188 | `tests/pack/test_resume_scan.py::test_a_link_whose_process_is_still_alive_is_left_alone` | in `resume-scan.py`: a link whose process is alive is reported as cut off | green | red |
+| 189 | `tests/pack/test_resume_scan.py::test_a_batch_size_without_a_lane_cap_is_used_as_given` | in `resume-scan.py`: the exit code stays 0 when a lane needs starting | green | red |
+| 190 | `tests/pack/test_resume_scan.py::test_a_lane_that_ended_needs_nothing[FINISH` | in `resume-scan.py`: a lane declined at Ideate is no longer an ended lane | green | red |
+| 191 | `tests/pack/test_resume_scan.py::test_a_lane_claimed_but_never_launched_starts_at_ideate` | in `resume-scan.py`: a lane folder with no entries and no prompt file is started at Ideate | green | red |
+| 192 | `tests/pack/test_resume_scan.py::test_a_lane_that_was_asked_about_is_held_until_a_person_restarts_it` | in `resume-scan.py`: a lane already asked about is restarted instead of held | green | red |
+| 193 | `tests/pack/test_contract_resume.py::test_the_lane_contract_defines_every_entry_kind_the_scan_reads` | in `lane-contract.md`: the lane contract stops defining the ASKED entry | green | red |
+| 194 | `tests/pack/test_contract_resume.py::test_every_link_writes_start_first_and_finish_at_the_transition` | in `lane-contract.md`: the link-start rule names a different entry | green | red |
+| 195 | `tests/pack/test_contract_resume.py::test_assemble_checks_for_cut_off_lanes_before_it_claims_new_work` | in the Assemble stage: Phase 0e loses its name | green | red |
+| 196 | `tests/pack/test_contract_resume.py::test_a_link_cut_off_twice_is_asked_about_never_retried` | in the Assemble stage: the ASK row tells Assemble to retry | green | red |
+| 197 | `tests/pack/test_contract_resume.py::test_assemble_says_what_to_do_with_every_action_the_scan_prints` | in the Assemble stage: the HELD action is no longer explained in Phase 0 | green | red |
+| 198 | `tests/pack/test_contract_resume.py::test_the_runner_resumes_from_the_same_prompt_file_in_bounded_batches` | in `lane-runner.md`: the bounded wait before the next batch is removed | green | red |
+| 199 | `tests/pack/test_contract_resume.py::test_the_runner_resumes_from_the_same_prompt_file_in_bounded_batches` | in `lane-runner.md`: the pacing signal changes from the START entry to a log file | green | red |
+| 200 | `tests/pack/test_contract_resume.py::test_the_batch_size_is_a_config_key_with_one_default_in_the_template_and_the_readme` | in the config template: the template default exceeds the lane cap and disagrees with the README | green | red |
+| 201 | `tests/pack/test_contract_resume.py::test_the_batch_size_is_a_config_key_with_one_default_in_the_template_and_the_readme` | in `README.md`: the README states a different default than the template | green | red |
+| 202 | `tests/pack/test_resume_scan.py::test_on_windows_the_probe_asks_the_system_and_never_sends_a_signal` | in `resume-scan.py`: Windows takes the signal-0 path, which is Ctrl+C there and not a liveness probe | green | red |
+| 203 | `tests/pack/test_resume_scan.py::test_on_windows_the_probe_asks_the_system_and_never_sends_a_signal` | in `resume-scan.py`: a Windows process that has exited is reported alive | green | red |
+| 204 | `tests/pack/test_resume_scan.py::test_on_windows_a_process_that_exited_or_cannot_be_opened_is_not_alive` | in `resume-scan.py`: a Windows process that cannot be opened is reported alive | green | red |
+| 205 | `tests/pack/test_resume_scan.py::test_a_process_we_may_not_signal_still_counts_as_alive` | in `resume-scan.py`: a live process we may not signal is reported dead | green | red |
+| 206 | `tests/pack/test_resume_scan.py::test_a_pid_that_cannot_exist_is_not_alive_and_never_signals_a_group` | in `resume-scan.py`: pid 0 is probed, which signals the whole process group | green | red |
+| 207 | `tests/pack/test_resume_scan.py::test_a_recorded_boot_marker_must_match_the_current_one` | in `resume-scan.py`: a missing boot marker matches | green | red |
+| 208 | `tests/pack/test_resume_scan.py::test_a_recorded_boot_marker_must_match_the_current_one` | in `resume-scan.py`: a boot marker from another boot matches | green | red |
+| 209 | `tests/pack/test_resume_scan.py::test_a_windows_boot_time_may_drift_by_a_minute_but_no_more` | in `resume-scan.py`: a Windows boot time from any other boot matches | green | red |
+| 210 | `tests/pack/test_resume_scan.py::test_a_live_pid_from_an_earlier_boot_is_not_the_link_that_was_running` | in `resume-scan.py`: a live pid is trusted without checking the boot it was recorded in | green | red |
+| 211 | `tests/pack/test_resume_scan.py::test_the_boot_marker_comes_from_the_platforms_own_source` | in `resume-scan.py`: the Linux boot marker is a constant | green | red |
+| 212 | `tests/pack/test_resume_scan.py::test_a_boot_marker_that_cannot_be_read_is_empty` | in `resume-scan.py`: an unreadable macOS boot time gets a marker that matches every other unreadable one | green | red |
+| 213 | `tests/pack/test_resume_scan.py::test_the_boot_marker_flag_prints_it_or_says_it_could_not` | in `resume-scan.py`: --boot-id exits 0 when it has no marker to print | green | red |
+| 214 | `tests/pack/test_resume_scan.py::test_the_scan_resumes_a_lane_whose_recorded_pid_now_belongs_to_another_process` | in `resume-scan.py`: the recorded boot marker is ignored | green | red |
+| 215 | `tests/pack/test_contract_resume.py::test_the_lane_contract_records_the_boot_marker_and_distrusts_an_entry_without_one` | in `lane-contract.md`: the lane contract's SPAWNED entry loses its boot field | green | red |
+| 216 | `tests/pack/test_contract_resume.py::test_the_lane_contract_records_the_boot_marker_and_distrusts_an_entry_without_one` | in `lane-contract.md`: the lane contract stops saying an entry without a boot marker is not running | green | red |
+| 217 | `tests/pack/test_contract_resume.py::test_the_runner_writes_the_boot_marker_with_every_spawned_entry` | in `lane-runner.md`: the runner says an entry without a boot marker counts as running | green | red |
+| 218 | `tests/pack/test_contract_resume.py::test_assemble_writes_the_start_marker_before_it_scans_again` | in the Assemble stage: Phase 0e says to write the START entry after the next scan | green | red |
+| 219 | `tests/pack/test_resume_scan.py::test_a_boot_marker_that_does_not_parse_is_not_the_same_boot` | in `resume-scan.py`: a malformed Windows boot marker raises instead of being treated as another boot | green | red |
+| 220 | `tests/pack/test_resume_scan.py::test_a_boot_marker_that_does_not_parse_is_not_the_same_boot` | in `resume-scan.py`: a malformed Windows boot marker matches the current boot | green | red |
 
 ## 📝 Notes on Specific Rows
 

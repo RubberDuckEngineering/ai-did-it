@@ -152,6 +152,7 @@ reviewed or endorsed this project.
 | `board.provider` | `markdown` | `markdown` (a Kanban file in the repo), `github` (Issues via `gh`), or `jira` (needs an Atlassian MCP server) |
 | `lanes.runner` | `inline` | `inline` (current session runs each link, works with every agent), `claude` (detached headless sessions), `claude-remote` (sessions you can watch and steer from Claude Desktop or mobile) |
 | `lanes.max_parallel` | `3` | Lane cap for one Assemble run, a work-in-progress limit ([Little](docs/sources.md#little-1961)) |
+| `lanes.resume_batch_size` | `2` | Cut-off lanes Assemble restarts at a time after a reboot or crash; never above `lanes.max_parallel` |
 | `panel.practitioners` | Beck, Fowler, Farley, Dahan, Martin | Who sits on the panel |
 | `loops.clarify_max_rounds` / `loops.analyze_max_rounds` | `3` / `3` | Loop budgets |
 | `delivery.merge` | `human` | `auto` turns on Full Auto Mode: the Deliver link merges its own PR once every check is green and every thread resolved |

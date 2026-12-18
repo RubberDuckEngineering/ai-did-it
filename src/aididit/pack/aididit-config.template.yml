@@ -18,6 +18,10 @@ lanes:
   #   claude-remote - a `claude --remote-control` session per link, visible in Claude Desktop and mobile
   runner: inline
   max_parallel: 3
+  # How many cut-off lanes Assemble brings back at a time after a reboot or a crash, so the model
+  # endpoint is not swamped the moment the machine comes up. Never above max_parallel; `inline` always
+  # resumes one at a time. [Inference] 2 is a starting value; measure before you raise it.
+  resume_batch_size: 2
 
 panel:
   # The practitioner panel answers the questions a human would normally be asked.

@@ -137,6 +137,36 @@ passed as a single argument and never handed to a shell, so a work item
 containing `$(rm -rf ~)` stays a string. On Windows the PowerShell script refuses `.cmd` and `.bat`
 shims, because `cmd.exe` would re-parse the prompt as shell syntax.
 
+## 🔁 After a Reboot: Lanes Pick Themselves Back Up
+
+A reboot or a crash used to leave lanes half-done until someone noticed. Now every Assemble run starts
+by reading each lane's `ledger.md` with `scripts/resume-scan.py`, before it claims anything new. A
+link writes `START` as its first action and `FINISH` at its transition, and whoever starts a link
+writes `SPAWNED` ([the entry lines](../src/aididit/pack/shared/lane-contract.md)). A link with a
+start and no finish was cut off.
+
+| The scan prints | What Assemble does |
+|---|---|
+| nothing, or only `RUNNING`, `HELD` or `AWAIT-MERGE` | Nothing was interrupted: on to the board |
+| `RESUME` | Relaunches the cut-off link from its existing prompt file; the link's own resume rules keep it from redoing finished work |
+| `NEXT` | Starts the next link of a lane whose previous link finished, exactly once |
+| `ASK` | The link was cut off twice in a row: never retried. Assemble records `ASKED` and tells you |
+| `HELD`, `RUNNING`, `AWAIT-MERGE` | Left alone, and listed in the report |
+
+A link counts as still running only if its `SPAWNED` entry carries the current boot's marker and its
+pid is alive, because after a reboot an old pid can belong to an unrelated process.
+
+Lanes come back `lanes.resume_batch_size` at a time (2 by default, never above `lanes.max_parallel`),
+and the next batch starts only when every link of the previous one has written its own `START`
+entry, so the model endpoint is not swamped the moment the machine comes up. A batch that has not
+answered in 10 minutes holds the rest and tells you. [Inference] Both numbers are starting values, not
+measurements: [Little's law](sources.md#little-1961) says fewer lanes in flight finish sooner, and
+[Reinertsen](sources.md#reinertsen-2009) argues for small batches, but neither gives a number for
+your endpoint. Measure at a few lane counts before you raise the batch size.
+
+The aggregate report, and the orchestrator resume file, list every lane that was resumed and what was
+redone.
+
 ## 🗃️ What Lives Where
 
 ```mermaid
@@ -167,3 +197,4 @@ flowchart TB
 - Create before cite, re-read before write, comment before a terminal move.
 - `inline` works everywhere; `claude` and `claude-remote` give each link a fresh context.
 - Every spawned link is checked for a live pid and logged. An invisible lane counts as a failed lane.
+- A cut-off lane is resumed from its ledger in small batches, and asked about after a second cut-off.
