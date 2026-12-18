@@ -147,7 +147,7 @@ start and no finish was cut off.
 
 | The scan prints | What Assemble does |
 |---|---|
-| nothing | Nothing was interrupted: on to the board |
+| nothing, or only `RUNNING`, `HELD` or `AWAIT-MERGE` | Nothing was interrupted: on to the board |
 | `RESUME` | Relaunches the cut-off link from its existing prompt file; the link's own resume rules keep it from redoing finished work |
 | `NEXT` | Starts the next link of a lane whose previous link finished, exactly once |
 | `ASK` | The link was cut off twice in a row: never retried. Assemble records `ASKED` and tells you |

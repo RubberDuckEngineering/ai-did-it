@@ -158,7 +158,7 @@ A board this command cannot read is a hard stop, never an assumed-empty column. 
 python .specify/extensions/aididit/scripts/resume-scan.py --batch-size <lanes.resume_batch_size> --max-parallel <lanes.max_parallel>
 ```
 
-Use `python3` or `py -3` where that is the interpreter's name. On a box nothing interrupted, it prints nothing and exits 0: go on to Phase 1. Exit 1 means at least one `RESUME`, `NEXT` or `ASK` line. Act on every line without asking:
+Use `python3` or `py -3` where that is the interpreter's name. On a box nothing interrupted, it prints no `RESUME`, `NEXT` or `ASK` line and exits 0 (it may still list lanes that are `RUNNING`, `HELD` or `AWAIT-MERGE`, which need nothing started): go on to Phase 1. Exit 1 means at least one `RESUME`, `NEXT` or `ASK` line. Act on every line without asking:
 
 | Line | What it means | Do |
 |---|---|---|

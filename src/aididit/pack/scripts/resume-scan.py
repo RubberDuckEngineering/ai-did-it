@@ -17,8 +17,10 @@ One line per lane that needs attention, in lane-id order:
     AWAIT-MERGE <lane> deliver                     Deliver is done and the merge check is the human's
 
 Exit 0 means nothing needs starting or asking. Exit 1 means at least one RESUME, NEXT or ASK line.
-A lane that ended, or an untouched box, prints nothing. The entry lines it reads are defined in
-`shared/lane-contract.md` section 3.
+A lane that ended prints nothing, and a box nothing interrupted prints no RESUME, NEXT or ASK line
+(at most RUNNING, HELD or AWAIT-MERGE lines). It reads only the end of each ledger: a FINISH entry
+missing from the middle of a lane whose later links ran is not flagged. The entry lines it reads are
+defined in `shared/lane-contract.md` section 3.
 """
 
 from __future__ import annotations
