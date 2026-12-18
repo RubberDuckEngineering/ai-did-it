@@ -1,0 +1,736 @@
+"""Feature: Iterate saves each finished task off the machine, and never loses or forces anything.
+
+Iterate used to push once, at the end. A lost disk before then lost every committed task. Iterate now
+pushes after every task's commit through `scripts/push-branch.py`. These tests run the script against
+real git and a bare repository standing in for the remote, so nothing here touches a hosted service.
+
+Acceptance criteria
+- Given a task is finished and committed, when the script runs, then the work is on the remote.
+- Given saving off the machine fails because the remote is unreachable, when that happens, then the
+  failure is recorded, the lane keeps working, and the next push carries every unpushed commit.
+- Given the remote has diverged, when the script runs, then it stops and asks, and never forces.
+
+Constraints
+- A gate that fails, times out or is missing halts the push: nothing reaches the remote.
+- The default branch and a detached HEAD are never pushed.
+- Only the current branch is pushed, by explicit name, with no force flag, `--all`, `--mirror`,
+  `--tags` or `+` refspec.
+- The ledger records a gate's name and exit code, never its output.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from aididit._pack import PACK_DIR
+
+SCRIPT = "scripts/push-branch.py"
+BRANCH = "feat/story"
+FORBIDDEN = {"--all", "--mirror", "--tags", "--force", "-f", "--force-with-lease", "--delete", "--prune"}
+# Built at run time so no 20-character token sits in this file for a secret scanner to find.
+FAKE_TOKEN = "AK" + "IA" + "Q" * 16
+SCANNER = (
+    "import pathlib, re, sys\n"
+    "hits = [p for p in pathlib.Path('.').rglob('*') if p.is_file() and '.git' not in p.parts\n"
+    "        and re.search('AK' + 'IA[0-9A-Z]{16}', p.read_text(errors='ignore'))]\n"
+    "for p in hits:\n"
+    "    print('found a credential in', p, file=sys.stderr)\n"
+    "    print(open(p).read())\n"
+    "sys.exit(1 if hits else 0)\n"
+)
+GATE_OK = [sys.executable, "-c", "import sys; sys.exit(0)"]
+GATE_FAIL = [sys.executable, "-c", "import sys; print('SECRET-OUTPUT'); sys.exit(7)"]
+GATE_SLOW = [sys.executable, "-c", "import time; time.sleep(30)"]
+GIT_ENV = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+    "GIT_TERMINAL_PROMPT": "0",
+}
+LINE = re.compile(
+    r"^- \d{4}-\d\d-\d\dT\d\d:\d\dZ (?P<kind>[A-Z]+) link=iterate branch=(?P<branch>\S+)(?P<rest>.*)$"
+)
+
+
+def _module():
+    spec = importlib.util.spec_from_file_location("aididit.pack.scripts.push_branch", PACK_DIR / SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def push():
+    return _module()
+
+
+def git(cwd, *args, check=True):
+    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GIT_ENV, check=False)
+    assert not check or run.returncode == 0, run.stderr
+    return run.stdout.strip()
+
+
+def commit(work, name, text="x\n"):
+    (work / name).write_text(text, encoding="utf-8")
+    git(work, "add", name)
+    git(work, "commit", "-q", "-m", f"feat: {name}")
+    return git(work, "rev-parse", "HEAD")
+
+
+class Story:
+    """A work clone on a feature branch, a bare repository as its remote, and a ledger and config."""
+
+    def __init__(self, base, default="main"):
+        self.base = base
+        self.remote = base / "remote.git"
+        self.work = base / "work"
+        self.ledger = base / "lanes" / "ledger.md"
+        self.config = base / "config.yml"
+        git(base, "init", "-q", "--bare", "-b", default, str(self.remote))
+        self.work.mkdir()
+        git(self.work, "init", "-q", "-b", default)
+        git(self.work, "remote", "add", "origin", str(self.remote))
+        commit(self.work, "README.md")
+        git(self.work, "push", "-q", "origin", default)
+        git(self.work, "switch", "-q", "-c", BRANCH)
+        self.set_config(gates=[GATE_OK])
+
+    def set_config(self, gates=None, allow_ungated=False, timeout=None, raw_gates=None):
+        gates_line = raw_gates if raw_gates is not None else json.dumps(gates or [])
+        lines = ["push:", f"  gates: {gates_line}", f"  allow_ungated: {str(allow_ungated).lower()}"]
+        if timeout is not None:
+            lines.append(f"  gate_timeout_seconds: {timeout}")
+        self.config.write_text("# a project config\n" + "\n".join(lines) + "\n\nlanes:\n  runner: inline\n")
+
+    def run(self, push, *extra, runner=subprocess.run, strict=False):
+        argv = ["--repo", str(self.work), "--ledger", str(self.ledger), "--config", str(self.config), *extra]
+        return push.main([*argv, "--strict"] if strict else argv, run=runner)
+
+    def lines(self):
+        if not self.ledger.exists():
+            return []
+        return [m for m in map(LINE.match, self.ledger.read_text(encoding="utf-8").splitlines()) if m]
+
+    def remote_branches(self):
+        out = git(self.work, "ls-remote", "--heads", str(self.remote))
+        return {line.split("refs/heads/")[1]: line.split()[0] for line in out.splitlines()}
+
+
+@pytest.fixture
+def story(tmp_path):
+    return Story(tmp_path)
+
+
+def test_a_finished_task_reaches_the_remote_and_is_recorded(push, story):
+    sha = commit(story.work, "task1.txt")
+
+    assert story.run(push) == 0
+
+    assert story.remote_branches()[BRANCH] == sha
+    [line] = story.lines()
+    assert line["kind"] == "PUSHED" and line["branch"] == BRANCH
+    assert re.fullmatch(rf" sha={sha[:7]} gate=\S+", line["rest"])
+
+
+def test_the_first_push_sets_the_upstream_and_the_next_one_carries_on(push, story):
+    commit(story.work, "task1.txt")
+    assert story.run(push) == 0
+    assert git(story.work, "rev-parse", "--abbrev-ref", f"{BRANCH}@{{upstream}}") == f"origin/{BRANCH}"
+
+    second = commit(story.work, "task2.txt")
+    assert story.run(push) == 0
+
+    assert story.remote_branches()[BRANCH] == second
+    assert [m["kind"] for m in story.lines()] == ["PUSHED", "PUSHED"]
+
+
+def test_an_unreachable_remote_is_recorded_and_the_next_push_repairs_it(push, story):
+    first = commit(story.work, "task1.txt")
+    good_remote = str(story.remote)
+    git(story.work, "remote", "set-url", "origin", str(story.base / "gone.git"))
+
+    assert story.run(push) == 0
+
+    assert BRANCH not in story.remote_branches()
+    [failed] = story.lines()
+    assert failed["kind"] == "PUSHFAIL" and failed["rest"].startswith(f" sha={first[:7]} reason=unreachable")
+
+    git(story.work, "remote", "set-url", "origin", good_remote)
+    second = commit(story.work, "task2.txt")
+    assert story.run(push) == 0
+
+    assert story.remote_branches()[BRANCH] == second
+    assert git(story.work, "rev-list", "--count", f"origin/main..{BRANCH}") == "2"
+    assert [m["kind"] for m in story.lines()] == ["PUSHFAIL", "PUSHED"]
+
+
+def test_a_failed_push_stops_the_lane_in_strict_mode(push, story):
+    commit(story.work, "task1.txt")
+    git(story.work, "remote", "set-url", "origin", str(story.base / "gone.git"))
+
+    assert story.run(push, strict=True) == 5
+    assert [m["kind"] for m in story.lines()] == ["PUSHFAIL"]
+
+
+def test_a_diverged_remote_means_stop_and_ask_and_nothing_is_forced(push, story, tmp_path):
+    commit(story.work, "task1.txt")
+    assert story.run(push) == 0
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(story.remote), str(other))
+    git(other, "switch", "-q", BRANCH)
+    theirs = commit(other, "theirs.txt")
+    git(other, "push", "-q", "origin", BRANCH)
+    commit(story.work, "task2.txt")
+
+    assert story.run(push) == 3
+
+    assert story.remote_branches()[BRANCH] == theirs
+    assert [m["kind"] for m in story.lines()][-1] == "PUSHREJECTED"
+    assert story.lines()[-1]["rest"].endswith("reason=rejected")
+
+
+def test_a_gate_that_fails_halts_the_push_and_its_output_is_never_recorded(push, story, capfd):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[GATE_FAIL])
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    [line] = story.lines()
+    assert line["kind"] == "PUSHBLOCKED" and "reason=gate-failed" in line["rest"] and "exit=7" in line["rest"]
+    seen = capfd.readouterr()
+    assert "SECRET-OUTPUT" not in story.ledger.read_text(encoding="utf-8")
+    assert "SECRET-OUTPUT" not in seen.out + seen.err
+
+
+def test_a_planted_secret_stops_the_push_and_is_not_echoed(push, story, capfd):
+    commit(story.work, "task1.txt", f"token = {FAKE_TOKEN}\n")
+    story.set_config(gates=[[sys.executable, "-c", SCANNER]])
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    seen = capfd.readouterr()
+    for place in (story.ledger.read_text(encoding="utf-8"), seen.out, seen.err):
+        assert FAKE_TOKEN not in place
+
+
+def test_a_gate_that_passes_lets_the_push_through_and_is_named_in_the_ledger(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[GATE_OK, [sys.executable, "-c", "pass"]])
+
+    assert story.run(push) == 0
+
+    assert re.search(r"gate=\S+\+\S+$", story.lines()[0]["rest"])
+
+
+def test_every_gate_must_pass_including_one_given_on_the_command_line(push, story):
+    commit(story.work, "task1.txt")
+
+    assert story.run(push, "--gate", json.dumps(GATE_FAIL)) == 4
+
+    assert BRANCH not in story.remote_branches()
+
+
+def test_a_gate_that_runs_too_long_counts_as_failed(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[GATE_SLOW], timeout=1)
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    assert "reason=gate-timeout" in story.lines()[0]["rest"]
+
+
+def test_a_gate_whose_program_is_missing_counts_as_failed(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[["no-such-program-anywhere"]])
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    assert "reason=gate-failed" in story.lines()[0]["rest"]
+
+
+def test_a_push_that_takes_too_long_is_recorded_as_transient(push, story):
+    commit(story.work, "task1.txt")
+
+    def slow(argv, *args, **kwargs):
+        if argv[:2] == ["git", "push"]:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.run(argv, *args, **kwargs)
+
+    assert story.run(push, runner=slow) == 0
+
+    assert "reason=transient" in story.lines()[0]["rest"] and story.lines()[0]["kind"] == "PUSHFAIL"
+
+
+def test_the_gate_timeout_can_be_given_on_the_command_line(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[GATE_SLOW])
+
+    assert story.run(push, "--gate-timeout", "1") == 4
+    assert "reason=gate-timeout" in story.lines()[0]["rest"]
+
+
+def test_with_no_gate_configured_nothing_is_pushed(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[])
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    assert "reason=no-gate" in story.lines()[0]["rest"] and story.lines()[0]["kind"] == "PUSHBLOCKED"
+
+
+def test_a_missing_config_file_fails_closed(push, story):
+    commit(story.work, "task1.txt")
+    story.config.unlink()
+
+    assert story.run(push) == 4
+    assert BRANCH not in story.remote_branches()
+
+
+def test_an_explicit_opt_out_pushes_without_a_gate_and_the_ledger_says_so(push, story):
+    sha = commit(story.work, "task1.txt")
+    story.set_config(gates=[], allow_ungated=True)
+
+    assert story.run(push) == 0
+
+    assert story.remote_branches()[BRANCH] == sha
+    assert story.lines()[0]["rest"].endswith("gate=none")
+
+
+@pytest.mark.parametrize(
+    "raw", ["not json", '["a-string-not-an-argument-list"]', "[[]]", "[[1, 2]]", '{"a": 1}']
+)
+def test_a_malformed_gate_setting_halts_the_push(push, story, raw):
+    commit(story.work, "task1.txt")
+    story.set_config(raw_gates=raw, allow_ungated=True)
+
+    assert story.run(push) == 4
+
+    assert BRANCH not in story.remote_branches()
+    assert "reason=bad-config" in story.lines()[0]["rest"]
+
+
+def test_a_bad_timeout_setting_halts_the_push(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[GATE_OK], timeout="soon")
+
+    assert story.run(push) == 4
+    assert "reason=bad-config" in story.lines()[0]["rest"]
+
+
+def test_the_default_branch_is_never_pushed(push, story):
+    git(story.work, "switch", "-q", "main")
+    commit(story.work, "oops.txt")
+
+    assert story.run(push) == 3
+
+    assert story.remote_branches()["main"] != git(story.work, "rev-parse", "HEAD")
+    assert story.lines()[0]["kind"] == "PUSHREFUSED" and "reason=default-branch" in story.lines()[0]["rest"]
+
+
+def test_the_remotes_own_default_branch_name_decides_not_the_word_main(push, tmp_path):
+    base = tmp_path / "b"
+    base.mkdir()
+    story = Story(base, default="trunk")
+    git(story.work, "fetch", "-q", "origin")
+    git(story.work, "remote", "set-head", "origin", "trunk")
+    git(story.work, "switch", "-q", "trunk")
+    commit(story.work, "oops.txt")
+    assert story.run(push) == 3
+    assert "reason=default-branch" in story.lines()[-1]["rest"]
+
+    git(story.work, "switch", "-q", "-c", "main")
+    mine = commit(story.work, "fine.txt")
+    assert story.run(push) == 0
+    assert story.remote_branches()["main"] == mine
+
+
+def test_master_is_a_default_branch_when_the_remote_does_not_say(push, tmp_path):
+    base = tmp_path / "m"
+    base.mkdir()
+    story = Story(base, default="master")
+    git(story.work, "switch", "-q", "master")
+
+    assert story.run(push) == 3
+    assert "reason=default-branch" in story.lines()[0]["rest"]
+
+
+def test_a_detached_head_is_never_pushed(push, story):
+    commit(story.work, "task1.txt")
+    git(story.work, "checkout", "-q", "--detach")
+
+    assert story.run(push) == 3
+
+    assert story.lines()[0]["kind"] == "PUSHREFUSED" and "reason=detached-head" in story.lines()[0]["rest"]
+    assert BRANCH not in story.remote_branches()
+
+
+def test_a_branch_name_that_could_be_a_forced_refspec_is_refused(push, story):
+    commit(story.work, "task1.txt")
+
+    assert story.run(push, "--branch", "+feat/story") == 3
+    assert "reason=bad-branch-name" in story.lines()[0]["rest"]
+    assert story.run(push, "--branch", "feat:story") == 3
+    assert story.run(push, "--branch=-f") == 3
+    assert "reason=bad-branch-name" in story.lines()[-1]["rest"]
+    assert story.run(push, "--branch=--force") == 3
+    assert "reason=bad-branch-name" in story.lines()[-1]["rest"]
+
+
+def test_the_push_names_one_branch_and_never_carries_a_forbidden_flag(push, story):
+    commit(story.work, "task1.txt")
+    seen = []
+    prompts = []
+
+    def spy(argv, *args, **kwargs):
+        seen.append(list(argv))
+        if argv[:2] == ["git", "push"]:
+            prompts.append(kwargs["env"].get("GIT_TERMINAL_PROMPT"))
+        return subprocess.run(argv, *args, **kwargs)
+
+    assert story.run(push, runner=spy) == 0
+
+    assert prompts == ["0"], "git must never stop and ask for a password on the terminal"
+    pushes = [argv for argv in seen if argv[:2] == ["git", "push"]]
+    assert len(pushes) == 1
+    argv = pushes[0]
+    assert argv[-2:] == ["origin", BRANCH]
+    assert "-u" in argv
+    assert not FORBIDDEN & set(argv)
+    assert not any(part.startswith("+") or ":" in part for part in argv[2:])
+
+    commit(story.work, "task2.txt")
+    seen.clear()
+    assert story.run(push, runner=spy) == 0
+    assert "-u" not in next(argv for argv in seen if argv[:2] == ["git", "push"])
+
+
+def test_the_ledger_folder_is_created_and_the_scan_ignores_the_new_lines(push, story, tmp_path):
+    commit(story.work, "task1.txt")
+    git(story.work, "remote", "set-url", "origin", str(story.base / "gone.git"))
+    story.ledger.parent.mkdir()
+    story.ledger.write_text("# Ledger\n- 2026-12-18T10:00Z SPAWNED lane=l1 link=iterate pid=inline\n")
+    story.run(push)
+    story.run(push)
+    scan_spec = importlib.util.spec_from_file_location(
+        "aididit.pack.scripts.resume_scan_for_push", PACK_DIR / "scripts/resume-scan.py"
+    )
+    scan = importlib.util.module_from_spec(scan_spec)
+    scan_spec.loader.exec_module(scan)
+
+    entries = scan.parse(story.ledger.read_text(encoding="utf-8"))
+
+    assert [entry.kind for entry in entries] == ["SPAWNED"]
+    assert len(story.lines()) == 2
+
+
+def test_the_branch_defaults_to_the_one_checked_out_and_can_be_named(push, story):
+    sha = commit(story.work, "task1.txt")
+    git(story.work, "switch", "-q", "-c", "feat/other")
+    other = commit(story.work, "other.txt")
+
+    assert story.run(push, "--branch", BRANCH) == 0
+    assert story.remote_branches()[BRANCH] == sha
+    assert story.run(push) == 0
+    assert story.remote_branches()["feat/other"] == other
+
+
+@pytest.mark.parametrize(
+    "returncode, output, expected",
+    [
+        (0, "", "pushed"),
+        (1, "!\trefs/heads/x:refs/heads/x\t[rejected] (non-fast-forward)\n", "stop"),
+        (1, "!\trefs/heads/x:refs/heads/x\t[rejected] (fetch first)\n", "stop"),
+        (1, "!\trefs/heads/x:refs/heads/x\t[remote rejected] (pre-receive hook declined)\n", "stop"),
+        (128, "fatal: Authentication failed for 'https://example.com/r.git/'", "stop"),
+        (128, "fatal: unexplained trouble", "stop"),
+        (128, "fatal: 'gone.git' does not appear to be a git repository", "unreachable"),
+        (
+            128,
+            "fatal: unable to access 'https://example.com/': Could not resolve host: example.com",
+            "unreachable",
+        ),
+        (128, "fatal: unable to access 'https://example.com/': Connection refused", "unreachable"),
+        (128, "ssh: connect to host example.com port 22: Network is unreachable", "unreachable"),
+        (
+            128,
+            "fatal: unable to access 'https://example.com/': Connection timed out after 5000 milliseconds",
+            "transient",
+        ),
+        (128, "error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503", "transient"),
+        (128, "fatal: the remote end hung up unexpectedly\nfatal: early EOF", "transient"),
+        (
+            128,
+            "ssh: Could not resolve hostname example.com: Temporary failure in name resolution",
+            "transient",
+        ),
+    ],
+)
+def test_only_an_unreachable_or_transient_failure_is_recorded_and_retried(push, returncode, output, expected):
+    assert push.classify(returncode, output) == expected
+
+
+def test_a_rejection_wins_over_wording_that_looks_transient(push):
+    assert (
+        push.classify(1, "[rejected] (fetch first)\nerror: failed to push some refs; Connection refused")
+        == "stop"
+    )
+    assert push.classify(1, "! [remote rejected] feat -> feat (hook declined: timed out)") == "stop"
+
+
+def test_the_push_settings_are_read_from_the_projects_config(push):
+    text = (
+        "board:\n  provider: markdown\n\n"
+        "push:\n"
+        "  # comments are fine\n"
+        '  gates: [["gitleaks", "detect", "--redact"], ["scan"]]   # one line of JSON\n'
+        "  allow_ungated: true\n"
+        "  gate_timeout_seconds: 30\n\n"
+        "lanes:\n  gates: this is another section\n"
+    )
+
+    config = push.push_config(text)
+
+    assert config.gates == [["gitleaks", "detect", "--redact"], ["scan"]]
+    assert config.allow_ungated is True and config.timeout == 30.0
+    assert push.push_config("lanes:\n  runner: inline\n") == push.PushConfig([], False, push.DEFAULT_TIMEOUT)
+    assert push.push_config("push:\n  allow_ungated: false\n").allow_ungated is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '  gates: [["a"]] and then more',
+        "  gates:",
+        "  allow_ungated: maybe",
+        "  allow_ungated:",
+        "  gate_timeout_seconds: soon",
+    ],
+)
+def test_a_malformed_push_setting_is_an_error_not_a_default(push, line):
+    with pytest.raises(ValueError):
+        push.push_config(f"push:\n{line}\n")
+
+
+def test_a_comment_at_the_left_edge_does_not_end_the_push_section(push):
+    text = 'push:\n  gates: [["a"]]\n# a note at column 0\n  allow_ungated: true\n'
+
+    assert push.push_config(text) == push.PushConfig([["a"]], True, push.DEFAULT_TIMEOUT)
+
+
+def test_a_trailing_comment_after_the_gate_list_is_fine(push):
+    assert push.push_config('push:\n  gates: [["a"]] # note\n').gates == [["a"]]
+
+
+def test_every_exit_code_has_a_meaning(push):
+    assert set(push.EXIT_MEANINGS) == {0, 3, 4, 5}
+
+
+def test_a_run_outside_a_repository_is_an_error_not_a_push(push, tmp_path, capsys):
+    assert (
+        push.main(
+            ["--repo", str(tmp_path), "--ledger", str(tmp_path / "l.md"), "--config", str(tmp_path / "c")]
+        )
+        == 2
+    )
+    assert "not a git repository" in capsys.readouterr().err
+
+
+def test_the_script_runs_as_a_program(story):
+    sha = commit(story.work, "task1.txt")
+
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(PACK_DIR / SCRIPT),
+            "--repo",
+            str(story.work),
+            "--ledger",
+            str(story.ledger),
+            "--config",
+            str(story.config),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert run.returncode == 0, run.stderr
+    assert story.remote_branches()[BRANCH] == sha
+
+
+def _spy_calls(story, push, *extra, **kwargs):
+    """Run the script with a recorder in front of the real subprocess.run: (argv, kwargs) of every call."""
+    calls = []
+
+    def spy(argv, *args, **kw):
+        calls.append((list(argv), kw))
+        return subprocess.run(argv, *args, **kw)
+
+    return story.run(push, *extra, runner=spy, **kwargs), calls
+
+
+def test_a_remote_that_never_answers_is_cut_off_and_recorded_as_transient(push, story, monkeypatch, tmp_path):
+    """A real process: git runs an ssh stand-in that sleeps, as a stalled network or a prompt would."""
+    hang = tmp_path / "hang.py"
+    hang.write_text("import time\ntime.sleep(20)\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_SSH_COMMAND", f'"{Path(sys.executable).as_posix()}" "{hang.as_posix()}"')
+    git(story.work, "remote", "set-url", "origin", "ssh://example.invalid/story.git")
+    commit(story.work, "task1.txt")
+
+    started = time.monotonic()
+    code = story.run(push, "--push-timeout", "2")
+    took = time.monotonic() - started
+
+    assert code == 0, "the lane keeps working"
+    [failed] = story.lines()
+    assert failed["kind"] == "PUSHFAIL" and "reason=transient" in failed["rest"]
+    assert took < 15, "the push was cut off at its timeout, not left to run"
+    assert story.run(push, "--push-timeout", "2", strict=True) == 5
+
+
+def test_every_git_call_has_a_timeout_and_runs_in_english_without_prompts(push, story):
+    commit(story.work, "task1.txt")
+
+    code, calls = _spy_calls(story, push)
+
+    assert code == 0
+    gits = [(argv, kw) for argv, kw in calls if argv[0] == "git"]
+    assert len(gits) >= 6
+    for argv, kw in gits:
+        expected = push.PUSH_TIMEOUT if argv[1] == "push" else push.GIT_TIMEOUT
+        assert kw["timeout"] == expected, argv
+        assert kw["env"]["LC_ALL"] == "C", argv
+        assert kw["env"]["GIT_TERMINAL_PROMPT"] == "0", argv
+
+
+def test_the_push_timeout_can_be_given_on_the_command_line(push, story):
+    commit(story.work, "task1.txt")
+
+    _, calls = _spy_calls(story, push, "--push-timeout", "7")
+
+    [kw] = [kw for argv, kw in calls if argv[:2] == ["git", "push"]]
+    assert kw["timeout"] == 7
+
+
+@pytest.mark.parametrize(
+    "needle", ["--git-dir", "symbolic-ref", "--abbrev-ref", "--verify", "--short=7", "core.sshCommand"]
+)
+def test_a_git_call_that_does_not_answer_halts_the_push(push, story, needle, monkeypatch):
+    for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+        monkeypatch.delenv(name, raising=False)
+    commit(story.work, "task1.txt")
+    git(story.work, "config", "--unset-all", "core.sshCommand", check=False)
+
+    def stuck(argv, *args, **kwargs):
+        if needle in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.run(argv, *args, **kwargs)
+
+    assert story.run(push, runner=stuck) == 4
+
+    [blocked] = story.lines()
+    assert blocked["kind"] == "PUSHBLOCKED" and "reason=git-timeout" in blocked["rest"]
+    assert BRANCH not in story.remote_branches()
+
+
+def _push_env(story, push, monkeypatch, **env):
+    for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    commit(story.work, "task1.txt")
+    code, calls = _spy_calls(story, push)
+    assert code == 0
+    [kw] = [kw for argv, kw in calls if argv[:2] == ["git", "push"]]
+    return kw["env"]
+
+
+def test_ssh_never_waits_for_a_passphrase_or_a_host_key_answer(push, story, monkeypatch):
+    env = _push_env(story, push, monkeypatch)
+
+    assert env["GIT_SSH_COMMAND"].startswith("ssh -o BatchMode=yes")
+    assert "ConnectTimeout" in env["GIT_SSH_COMMAND"] and "ServerAliveInterval" in env["GIT_SSH_COMMAND"]
+
+
+def test_an_ssh_command_the_caller_chose_is_left_alone(push, story, monkeypatch):
+    env = _push_env(story, push, monkeypatch, GIT_SSH_COMMAND="ssh -i my-key")
+
+    assert env["GIT_SSH_COMMAND"] == "ssh -i my-key"
+
+
+def test_a_git_ssh_program_the_caller_chose_is_left_alone(push, story, monkeypatch):
+    env = _push_env(story, push, monkeypatch, GIT_SSH="my-ssh")
+
+    assert "GIT_SSH_COMMAND" not in env and env["GIT_SSH"] == "my-ssh"
+
+
+def test_an_ssh_command_in_the_git_config_is_left_alone(push, story, monkeypatch):
+    git(story.work, "config", "core.sshCommand", "ssh -i from-config")
+
+    env = _push_env(story, push, monkeypatch)
+
+    assert "GIT_SSH_COMMAND" not in env
+
+
+RANGE_GATE = [
+    sys.executable,
+    "-c",
+    "import os, sys, pathlib; "
+    "pathlib.Path(sys.argv[1]).write_text(os.environ['AIDIDIT_PUSH_RANGE'] + '|' + sys.argv[2])",
+]
+
+
+def _range_seen(story, push, tmp_path):
+    seen = tmp_path / "range.txt"
+    story.set_config(gates=[[*RANGE_GATE, str(seen), "{range}"]])
+    assert story.run(push) == 0
+    environment, argument = seen.read_text(encoding="utf-8").split("|")
+    assert environment == argument, "the variable and the {range} argument carry the same value"
+    return environment
+
+
+def test_a_gate_is_told_what_is_about_to_leave_the_machine(push, story, tmp_path):
+    commit(story.work, "task1.txt")
+    assert _range_seen(story, push, tmp_path) == f"origin/main..{BRANCH}"
+
+    commit(story.work, "task2.txt")
+    assert _range_seen(story, push, tmp_path) == f"origin/{BRANCH}..{BRANCH}"
+
+
+def test_the_range_starts_at_the_remotes_own_default_branch_when_it_names_one(push, story, tmp_path):
+    main = git(story.work, "rev-parse", "origin/main")
+    git(story.work, "update-ref", "refs/remotes/origin/trunk", main)
+    git(story.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    git(story.work, "update-ref", "-d", "refs/remotes/origin/main")
+    commit(story.work, "task1.txt")
+
+    assert _range_seen(story, push, tmp_path) == f"origin/trunk..{BRANCH}"
+
+
+def test_the_range_falls_back_to_master_and_then_to_the_whole_branch(push, story, tmp_path):
+    main = git(story.work, "rev-parse", "origin/main")
+    git(story.work, "update-ref", "refs/remotes/origin/master", main)
+    git(story.work, "update-ref", "-d", "refs/remotes/origin/main")
+    commit(story.work, "task1.txt")
+    assert _range_seen(story, push, tmp_path) == f"origin/master..{BRANCH}"
+
+    git(story.work, "update-ref", "-d", "refs/remotes/origin/master")
+    git(story.work, "switch", "-q", "-c", "feat/second")
+    commit(story.work, "task2.txt")
+    assert _range_seen(story, push, tmp_path) == "feat/second"

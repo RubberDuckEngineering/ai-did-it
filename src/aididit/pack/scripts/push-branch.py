@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Push the current branch after a task's commit, so a lost machine loses at most one task.
+
+Iterate calls this after every task commit (Phase 1) and at its start. Uses only Python's standard
+library, runs every command as an argument list (never a shell), and never forces anything.
+
+    python .specify/extensions/aididit/scripts/push-branch.py --ledger <lane ledger.md> [--strict]
+        [--repo DIR] [--remote origin] [--branch NAME] [--config FILE] [--gate JSON]... [--gate-timeout S]
+
+What it does, in order:
+  1. Refuses to push the remote's default branch (from `git symbolic-ref refs/remotes/<remote>/HEAD`,
+     else main or master), a detached HEAD, or a branch name that could be read as a forced refspec.
+  2. Reads the project's push settings from the config file (`push:` section: `gates`, one line of JSON
+     holding a list of argument lists; `allow_ungated`; `gate_timeout_seconds`). With no gate and no
+     `allow_ungated: true` the push is halted (fail closed). A malformed setting also halts it.
+  3. Runs every gate (the config's, then any `--gate`) with a timeout. A gate that fails, times out or
+     cannot start halts the push. Gate output is thrown away: only the gate's name and exit code are
+     recorded, so a scanner can never echo a secret into the ledger. Each gate is told what is about to
+     leave the machine: the environment variable AIDIDIT_PUSH_RANGE and any `{range}` in its arguments
+     hold `<upstream>..<branch>`, or `<remote default>..<branch>` on the first push, or just `<branch>`
+     when no remote-tracking ref is known (everything reachable).
+  4. Runs `git push --porcelain [-u] <remote> <branch>`, naming one branch: never `--all`, `--mirror`,
+     `--tags`, a force flag or a `+` refspec. `-u` is added only when the branch has no upstream yet.
+     The push has its own timeout (`--push-timeout`, 300 s) and a push that times out is recorded as
+     transient. Every other git call has 30 s, and one that does not answer halts the push (exit 4).
+     Git runs with LC_ALL=C so its messages match the patterns below, with terminal prompts off, and
+     with `ssh -o BatchMode=yes ...` unless GIT_SSH_COMMAND, GIT_SSH or `core.sshCommand` is already
+     set, so an SSH remote can never wait for a passphrase.
+
+Every outcome appends one line to the ledger: PUSHED, PUSHFAIL, PUSHREJECTED, PUSHBLOCKED or
+PUSHREFUSED (`shared/lane-contract.md` section 3 lists them; the resume scan ignores them).
+
+Exit codes (EXIT_MEANINGS): 0 pushed, or the remote was unreachable or failed transiently and
+PUSHFAIL was recorded so the lane can continue; 3 stop and ask: the remote rejected the push (it
+diverged), the failure is not a recognised transient one, or the branch is refused; 4 hard halt: a
+gate failed, timed out or is missing, or the setting is malformed; 5 with --strict, the push failed
+transiently (Phase 3 cannot open the PR without it). A run outside a git repository exits 2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import NamedTuple
+
+DEFAULT_TIMEOUT = 120.0
+PUSH_TIMEOUT = 300.0
+GIT_TIMEOUT = 30.0
+SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+RANGE_PLACEHOLDER = "{range}"
+FALLBACK_DEFAULTS = ("main", "master")
+CONFIG_FILE = ".specify/extensions/aididit/aididit-config.yml"
+EXIT_MEANINGS = {
+    0: "pushed, or an unreachable or transient failure was recorded and the lane continues",
+    3: "stop and ask: rejected or diverged, an unrecognised failure, or a refused branch",
+    4: "hard halt: a gate failed, timed out or is missing, a setting is malformed, or git did not answer",
+    5: "with --strict, the push failed transiently and the PR cannot open without it",
+}
+TRANSIENT = re.compile(
+    r"timed out|timeout|rpc failed|returned error: 5\d\d|early eof|hung up unexpectedly|temporary failure",
+    re.IGNORECASE,
+)
+UNREACHABLE = re.compile(
+    r"does not appear to be a git repository|could not resolve host|connection refused|"
+    r"network is unreachable|could not read from remote repository",
+    re.IGNORECASE,
+)
+REJECTED = re.compile(r"\[(?:remote )?rejected\]", re.IGNORECASE)
+
+
+class PushConfig(NamedTuple):
+    gates: list[list[str]]
+    allow_ungated: bool
+    timeout: float
+
+
+class Halt(Exception):
+    """A decision to stop, with the ledger line and exit code that go with it."""
+
+    def __init__(self, code: int, kind: str, rest: str, message: str):
+        super().__init__(message)
+        self.code, self.kind, self.rest = code, kind, rest
+
+
+def _value(raw: str) -> str:
+    return raw.split("#", 1)[0].strip()
+
+
+def push_config(text: str) -> PushConfig:
+    """The `push:` settings of a config file; raises ValueError when a setting is malformed."""
+    gates: list[list[str]] = []
+    allow_ungated, timeout, in_push = False, DEFAULT_TIMEOUT, False
+    for raw in text.splitlines():
+        if raw[:1] not in ("", " ", "\t", "#"):
+            in_push = raw.strip() == "push:"
+            continue
+        key, _, value = raw.strip().partition(":")
+        if not in_push:
+            continue
+        if key == "gates":
+            text_after = value.strip()
+            parsed, end = json.JSONDecoder().raw_decode(text_after)
+            leftover = text_after[end:].strip()
+            if leftover and not leftover.startswith("#"):
+                raise ValueError("gates: unexpected text after the list")
+            gates = _gates(parsed)
+        elif key == "allow_ungated":
+            flag = _value(value).lower()
+            if flag not in ("true", "false"):
+                raise ValueError("allow_ungated must be true or false")
+            allow_ungated = flag == "true"
+        elif key == "gate_timeout_seconds":
+            timeout = float(_value(value))
+    return PushConfig(gates, allow_ungated, timeout)
+
+
+def _gates(parsed) -> list[list[str]]:
+    ok = isinstance(parsed, list) and all(
+        isinstance(gate, list) and gate and all(isinstance(part, str) and part for part in gate)
+        for gate in parsed
+    )
+    if not ok:
+        raise ValueError("each gate must be a non-empty list of strings")
+    return parsed
+
+
+def classify(returncode: int, output: str) -> str:
+    """pushed, unreachable or transient (record and carry on), or stop (stop and ask)."""
+    if returncode == 0:
+        return "pushed"
+    if REJECTED.search(output):
+        return "stop"
+    if TRANSIENT.search(output):
+        return "transient"
+    if UNREACHABLE.search(output):
+        return "unreachable"
+    return "stop"
+
+
+def _record(ledger: Path, kind: str, branch: str, rest: str) -> None:
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%MZ")
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(f"- {stamp} {kind} link=iterate branch={branch}{rest}\n")
+
+
+def _git_env() -> dict[str, str]:
+    """Git's environment: no terminal prompt, and English messages so the patterns below match."""
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+
+
+def _quick(run, repo: Path, *args: str):
+    """A short git call. One that does not answer in GIT_TIMEOUT halts the push."""
+    try:
+        return run(
+            ["git", *args],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            env=_git_env(),
+            timeout=GIT_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise Halt(
+            4,
+            "PUSHBLOCKED",
+            " reason=git-timeout",
+            f"git {args[0]} did not answer in {GIT_TIMEOUT:g} s: not pushed",
+        ) from None
+
+
+def _default_branches(run, repo: Path, remote: str) -> tuple[str, ...]:
+    head = _quick(run, repo, "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD")
+    if head.returncode == 0 and head.stdout.strip().startswith(f"{remote}/"):
+        return (head.stdout.strip()[len(remote) + 1 :],)
+    return FALLBACK_DEFAULTS
+
+
+def _check_branch(run, repo: Path, remote: str, branch: str | None) -> str:
+    if branch is None:
+        current = _quick(run, repo, "symbolic-ref", "--short", "-q", "HEAD")
+        if current.returncode != 0:
+            raise Halt(
+                3, "PUSHREFUSED", " reason=detached-head", "HEAD is detached: not pushed, stop and ask"
+            )
+        branch = current.stdout.strip()
+    if branch.startswith(("+", "-")) or ":" in branch:
+        raise Halt(3, "PUSHREFUSED", " reason=bad-branch-name", f"{branch!r} is not a safe branch name")
+    if branch in _default_branches(run, repo, remote):
+        raise Halt(3, "PUSHREFUSED", " reason=default-branch", f"{branch} is the default branch: not pushed")
+    return branch
+
+
+def _label(gate: list[str]) -> str:
+    return Path(gate[0]).stem or "gate"
+
+
+def _run_gates(run, repo: Path, gates: list[list[str]], timeout: float, push_range: str) -> None:
+    env = {**os.environ, "AIDIDIT_PUSH_RANGE": push_range}
+    for gate in gates:
+        name = _label(gate)
+        argv = [part.replace(RANGE_PLACEHOLDER, push_range) for part in gate]
+        try:
+            result = run(argv, cwd=repo, capture_output=True, timeout=timeout, env=env)
+        except subprocess.TimeoutExpired:
+            raise Halt(
+                4, "PUSHBLOCKED", f" reason=gate-timeout gate={name}", f"gate {name} timed out"
+            ) from None
+        except OSError:
+            raise Halt(
+                4, "PUSHBLOCKED", f" reason=gate-failed gate={name} exit=127", f"gate {name} cannot start"
+            ) from None
+        if result.returncode != 0:
+            code = result.returncode
+            raise Halt(
+                4,
+                "PUSHBLOCKED",
+                f" reason=gate-failed gate={name} exit={code}",
+                f"gate {name} failed (exit {code})",
+            )
+
+
+def _gates_to_run(args, config_text: str) -> tuple[list[list[str]], float, bool]:
+    try:
+        config = push_config(config_text)
+        extra = [_gates([json.loads(gate)])[0] for gate in args.gate]
+        timeout = args.gate_timeout if args.gate_timeout is not None else config.timeout
+    except ValueError:
+        raise Halt(
+            4, "PUSHBLOCKED", " reason=bad-config", "the push setting is malformed: not pushed"
+        ) from None
+    return [*config.gates, *extra], timeout, config.allow_ungated
+
+
+def _upstream(run, repo: Path, branch: str) -> str:
+    """The branch's upstream (`origin/feat/x`), or '' when it has none yet."""
+    found = _quick(run, repo, "rev-parse", "--abbrev-ref", "--symbolic-full-name", f"{branch}@{{upstream}}")
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+def _push_range(run, repo: Path, remote: str, branch: str, upstream: str) -> str:
+    """What this push sends: `<upstream>..<branch>`, else `<remote default>..<branch>`, else `<branch>`."""
+    base = upstream
+    for name in () if upstream else _default_branches(run, repo, remote):
+        ref = f"refs/remotes/{remote}/{name}"
+        if _quick(run, repo, "rev-parse", "--verify", "-q", ref).returncode == 0:
+            base = f"{remote}/{name}"
+            break
+    return f"{base}..{branch}" if base else branch
+
+
+def _push_env(run, repo: Path) -> dict[str, str]:
+    """Git's environment, plus a batch-mode ssh unless the caller has already chosen how to run ssh."""
+    env = _git_env()
+    unset = "GIT_SSH_COMMAND" not in env and "GIT_SSH" not in env
+    if unset and _quick(run, repo, "config", "--get", "core.sshCommand").returncode != 0:
+        env["GIT_SSH_COMMAND"] = SSH_COMMAND
+    return env
+
+
+def _push(run, repo: Path, remote: str, branch: str, has_upstream: bool, timeout: float) -> tuple[str, str]:
+    """Push one branch. Output goes to a file, not a pipe, so a stalled ssh child that outlives the
+    killed git cannot keep the pipe open and hang us on Windows."""
+    argv = ["git", "push", "--porcelain", *([] if has_upstream else ["-u"]), remote, branch]
+    env = _push_env(run, repo)
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as sink:
+        try:
+            result = run(
+                argv, cwd=repo, stdout=sink, stderr=subprocess.STDOUT, text=True, env=env, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            return "transient", ""
+        sink.seek(0)
+        output = sink.read()
+    return classify(result.returncode, output), output
+
+
+def main(argv: Sequence[str] | None = None, run: Callable = subprocess.run) -> int:
+    parser = argparse.ArgumentParser(description="Push the current branch after a task's commit.")
+    parser.add_argument("--repo", type=Path, default=Path("."))
+    parser.add_argument("--remote", default="origin")
+    parser.add_argument("--branch")
+    parser.add_argument("--ledger", type=Path, required=True)
+    parser.add_argument("--config", type=Path, default=Path(CONFIG_FILE))
+    parser.add_argument("--gate", action="append", default=[], help="a JSON list of strings; may be repeated")
+    parser.add_argument("--gate-timeout", type=float)
+    parser.add_argument("--push-timeout", type=float, default=PUSH_TIMEOUT)
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args(argv)
+    repo = args.repo
+    branch = args.branch or "HEAD"
+    try:
+        if _quick(run, repo, "rev-parse", "--git-dir").returncode != 0:
+            print(f"push-branch: not a git repository: {repo}", file=sys.stderr)
+            return 2
+        branch = _check_branch(run, repo, args.remote, args.branch)
+        config_text = args.config.read_text(encoding="utf-8") if args.config.is_file() else ""
+        gates, timeout, allow_ungated = _gates_to_run(args, config_text)
+        if not gates and not allow_ungated:
+            raise Halt(4, "PUSHBLOCKED", " reason=no-gate", "no gate is configured: not pushed")
+        upstream = _upstream(run, repo, branch)
+        _run_gates(run, repo, gates, timeout, _push_range(run, repo, args.remote, branch, upstream))
+        sha = _quick(run, repo, "rev-parse", "--short=7", branch).stdout.strip()
+        outcome, output = _push(run, repo, args.remote, branch, bool(upstream), args.push_timeout)
+    except Halt as halt:
+        _record(args.ledger, halt.kind, branch, halt.rest)
+        print(f"push-branch: {halt}", file=sys.stderr)
+        return halt.code
+    if outcome == "pushed":
+        used = "+".join(_label(gate) for gate in gates) or "none"
+        _record(args.ledger, "PUSHED", branch, f" sha={sha} gate={used}")
+        return 0
+    if outcome == "stop":
+        reason = "rejected" if REJECTED.search(output) else "unclassified"
+        _record(args.ledger, "PUSHREJECTED", branch, f" sha={sha} reason={reason}")
+        print(
+            f"push-branch: the push was not accepted ({reason}): stop and ask, nothing was forced",
+            file=sys.stderr,
+        )
+        return 3
+    _record(args.ledger, "PUSHFAIL", branch, f" sha={sha} reason={outcome}")
+    print(f"push-branch: the push failed ({outcome}); recorded, the next push will carry it", file=sys.stderr)
+    return 5 if args.strict else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -32,6 +32,21 @@ loops:
   clarify_max_rounds: 3
   analyze_max_rounds: 3
 
+push:
+  # Commands that must pass before Iterate pushes a branch. Each is an argument list, never a shell
+  # string, and the whole list goes on ONE line of JSON, for example
+  # [["gitleaks", "detect", "--redact", "--no-banner"]]. A gate that fails, times out or cannot start
+  # stops the push: nothing reaches the remote. The pack installs nothing for you.
+  # Each gate is told which commits are about to leave the machine: the variable AIDIDIT_PUSH_RANGE
+  # and any {range} in its arguments hold <upstream>..<branch>. A gate that scans only that range
+  # stays fast, for example [["gitleaks", "git", "--redact", "--no-banner", "--log-opts={range}"]]
+  # [Unverified: check the flags against the gitleaks version you install].
+  gates: []
+  # With no gate above, Iterate's pushes are refused. Set true only after deciding the project wants
+  # to push without a scan; every ungated push is then recorded in the lane ledger as gate=none.
+  allow_ungated: false
+  gate_timeout_seconds: 120
+
 delivery:
   # human: Deliver stops with a green PR and waits for you to merge.
   # auto:  "Full Auto Mode" - the Deliver link merges its own PR once checks are green and threads resolved.
