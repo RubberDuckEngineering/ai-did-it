@@ -278,7 +278,19 @@ def test_the_ledger_holds_the_sha_before_the_lane_tree_is_touched_again_and_noth
             assert "--literal-pathspecs" in argv and "-A" in argv and "." not in argv, argv
 
 
-@pytest.mark.parametrize("name", ["src/a b.py", "src/-dash.py", "src/[1]*.py", "src/q?.py", "src/:(top)x.py"])
+NO_WINDOWS = pytest.mark.skipif(sys.platform == "win32", reason="Windows forbids * ? : in a file name")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "src/a b.py",
+        "src/-dash.py",
+        pytest.param("src/[1]*.py", marks=NO_WINDOWS),
+        pytest.param("src/q?.py", marks=NO_WINDOWS),
+        pytest.param("src/:(top)x.py", marks=NO_WINDOWS),
+    ],
+)
 def test_a_name_with_spaces_or_wildcards_is_set_aside_as_itself(box, name):
     write(box.work, name, "odd\n")
     write(box.work, "src/other.py", "other\n")
@@ -776,7 +788,9 @@ def test_a_path_that_resolves_outside_the_repository_without_a_symlink_is_outsid
     real = os.path.realpath
 
     def moved(path, *args, **kwargs):
-        return "/elsewhere/app.py" if str(path).endswith("src/app.py") else real(path, *args, **kwargs)
+        if str(path).replace("\\", "/").endswith("src/app.py"):
+            return "/elsewhere/app.py"
+        return real(path, *args, **kwargs)
 
     box.leave_inside()
     monkeypatch.setattr(os.path, "realpath", moved)
