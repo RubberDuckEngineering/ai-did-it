@@ -6,6 +6,7 @@ runs the same on every OS. Usage:
 
     python .specify/extensions/aididit/scripts/resume-scan.py [--lanes-dir DIR]
         [--batch-size N] [--max-parallel M]
+    python .specify/extensions/aididit/scripts/resume-scan.py --boot-id
 
 One line per lane that needs attention, in lane-id order:
 
@@ -21,14 +22,22 @@ A lane that ended prints nothing, and a box nothing interrupted prints no RESUME
 (at most RUNNING, HELD or AWAIT-MERGE lines). It reads only the end of each ledger: a FINISH entry
 missing from the middle of a lane whose later links ran is not flagged. The entry lines it reads are
 defined in `shared/lane-contract.md` section 3.
+
+A link counts as running only when its SPAWNED entry carries a `boot=` marker equal to the current
+machine's boot marker and its pid is alive. After a reboot the old pid can belong to an unrelated
+process, so a marker from another boot, or no marker at all, means not running. `--boot-id` prints
+the current marker (exit 3 and no output when the platform cannot supply one).
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import re
+import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -40,6 +49,12 @@ ACTIONS = (*ACTIONABLE, "HELD", "RUNNING", "AWAIT-MERGE")
 CUT_OFF_LIMIT = 2
 ENTRY = re.compile(rf"^- \S+ ({'|'.join(KINDS)})((?: \S+=\S*)*)(?: .*)?$")
 ENDS = {("ideate", "declined"), ("ideate", "discharged"), ("tidy", None)}
+BOOT_ID_FILE = Path("/proc/sys/kernel/random/boot_id")
+MAC_BOOT_TIME = re.compile(r"\bsec = (\d+)")
+WINDOWS_PREFIX = "win:"
+WINDOWS_TOLERANCE_MINUTES = 1
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+STILL_ACTIVE = 259
 
 
 class Entry(NamedTuple):
@@ -61,38 +76,108 @@ def parse(text: str) -> list[Entry]:
     return entries
 
 
-def _alive(pid: str) -> bool:
-    """Whether the process recorded by a SPAWNED entry is still running."""
-    if not pid.isdigit():
+def _kernel32():
+    """The Windows system library; only called where `ctypes.windll` exists."""
+    return ctypes.windll.kernel32
+
+
+def _windows_pid_alive(pid: int, kernel32) -> bool:
+    """Whether a process is still running. Signal 0 is Ctrl+C there, so ask the system instead."""
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if not handle:
         return False
     try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
+        code = ctypes.c_ulong()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _posix_pid_alive(pid: int, kill: Callable[[int, int], None]) -> bool:
+    try:
+        kill(pid, 0)
     except PermissionError:
         return True
+    except (OSError, OverflowError):
+        return False
     return True
 
 
-def _attempts(entries: list[Entry], link: str) -> tuple[int, str]:
-    """Launch attempts at `link` since the last FINISH or ASKED, and the newest recorded pid.
+def _pid_alive(pid: int, platform: str | None = None, kill=os.kill, kernel32=None) -> bool:
+    """Whether a process with this pid is running now, on this OS."""
+    if pid < 1:
+        return False
+    if (platform or sys.platform) == "win32":
+        return _windows_pid_alive(pid, kernel32 or _kernel32())
+    return _posix_pid_alive(pid, kill)
+
+
+def _boot_id(platform: str | None = None, kernel32=None, now: Callable[[], float] = time.time) -> str:
+    """A marker that is the same for the whole life of one boot and differs after a restart, or ''."""
+    platform = platform or sys.platform
+    try:
+        if platform.startswith("linux"):
+            return BOOT_ID_FILE.read_text(encoding="utf-8").strip()
+        if platform == "darwin":
+            out = subprocess.run(
+                ["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, check=True
+            ).stdout
+            seconds = MAC_BOOT_TIME.search(out)
+            return f"mac:{seconds.group(1)}" if seconds else ""
+        if platform == "win32":
+            kernel32 = kernel32 or _kernel32()
+            kernel32.GetTickCount64.restype = ctypes.c_ulonglong
+            booted = now() - kernel32.GetTickCount64() / 1000
+            return f"{WINDOWS_PREFIX}{round(booted / 60)}"
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+    return ""
+
+
+def _same_boot(recorded: str, current: str) -> bool:
+    """Whether a recorded marker is from the current boot. A Windows boot time is measured, so allow
+    a minute of drift; every other marker must match exactly. No marker never matches."""
+    if not recorded or not current:
+        return False
+    if recorded.startswith(WINDOWS_PREFIX) and current.startswith(WINDOWS_PREFIX):
+        gap = abs(int(recorded[len(WINDOWS_PREFIX) :]) - int(current[len(WINDOWS_PREFIX) :]))
+        return gap <= WINDOWS_TOLERANCE_MINUTES
+    return recorded == current
+
+
+def _alive(pid: str, boot: str) -> bool:
+    """Whether the process a SPAWNED entry recorded is still the running link."""
+    return pid.isdigit() and _same_boot(boot, _boot_id()) and _pid_alive(int(pid))
+
+
+def _attempts(entries: list[Entry], link: str) -> tuple[int, str, str]:
+    """Launch attempts at `link` since the last FINISH or ASKED, with the newest recorded pid and boot.
 
     A SPAWNED entry is one attempt. A START that follows a SPAWNED nobody has started yet is that
     same attempt; any other START is an attempt of its own."""
-    count, pid, unstarted = 0, "", False
+    count, pid, boot, unstarted = 0, "", "", False
     for entry in entries:
         if entry.kind in ("FINISH", "ASKED"):
-            count, pid, unstarted = 0, "", False
+            count, pid, boot, unstarted = 0, "", "", False
         elif entry.link == link and entry.kind == "SPAWNED":
-            count, pid, unstarted = count + 1, entry.fields.get("pid", ""), True
+            count, pid, boot, unstarted = (
+                count + 1,
+                entry.fields.get("pid", ""),
+                entry.fields.get("boot", ""),
+                True,
+            )
         elif entry.link == link and unstarted:
             unstarted = False
         elif entry.link == link:
             count += 1
-    return count, pid
+    return count, pid, boot
 
 
-def decide(entries: list[Entry], ideate_prompt_exists: bool, is_alive: Callable[[str], bool]):
+def decide(entries: list[Entry], ideate_prompt_exists: bool, is_alive: Callable[[str, str], bool]):
     """The one action a lane needs, as (kind, link, extra), or None."""
     if not entries:
         return ("NEXT", "ideate", "") if ideate_prompt_exists else None
@@ -106,8 +191,8 @@ def decide(entries: list[Entry], ideate_prompt_exists: bool, is_alive: Callable[
         if (last.link, outcome) == ("deliver", "awaiting-merge"):
             return ("AWAIT-MERGE", "deliver", "")
         return ("NEXT", CHAIN[CHAIN.index(last.link) + 1], "")
-    count, pid = _attempts(entries, last.link)
-    if is_alive(pid):
+    count, pid, boot = _attempts(entries, last.link)
+    if is_alive(pid, boot):
         return ("RUNNING", last.link, "")
     if count >= CUT_OFF_LIMIT:
         return ("ASK", last.link, f" cut-off={count}")
@@ -116,7 +201,7 @@ def decide(entries: list[Entry], ideate_prompt_exists: bool, is_alive: Callable[
 
 def scan(
     lanes_dir: Path,
-    is_alive: Callable[[str], bool] = _alive,
+    is_alive: Callable[[str, str], bool] = _alive,
     batch_size: int | None = None,
     max_parallel: int | None = None,
 ) -> list[str]:
@@ -140,12 +225,18 @@ def scan(
     return lines
 
 
-def main(argv: Sequence[str] | None = None, is_alive: Callable[[str], bool] = _alive) -> int:
+def main(argv: Sequence[str] | None = None, is_alive: Callable[[str, str], bool] = _alive) -> int:
     parser = argparse.ArgumentParser(description="List what to resume, start or ask about.")
     parser.add_argument("--lanes-dir", type=Path, default=Path(".specify/aididit/lanes"))
     parser.add_argument("--batch-size", type=int)
     parser.add_argument("--max-parallel", type=int)
+    parser.add_argument("--boot-id", action="store_true", help="print this machine's boot marker and exit")
     args = parser.parse_args(argv)
+    if args.boot_id:
+        marker = _boot_id()
+        if marker:
+            print(marker)
+        return 0 if marker else 3
     lines = scan(args.lanes_dir, is_alive, args.batch_size, args.max_parallel)
     for line in lines:
         print(line)

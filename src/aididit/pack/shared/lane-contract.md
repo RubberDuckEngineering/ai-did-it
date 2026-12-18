@@ -94,8 +94,10 @@ A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no 
 |---|---|---|
 | `START` | the link itself, as its first action | `link=<link>` |
 | `FINISH` | the link, at transition step 3 after the handoff note is on disk | `link=<link> outcome=<outcome>`, where the outcome is `handoff` (any link handing to the next), `awaiting-merge` (Deliver, stopped at PR green under `delivery.merge: human`), `merged` (Deliver, merged under `auto`), `declined` or `discharged` (Ideate, lane ends), or `complete` (Tidy, lane ends) |
-| `SPAWNED` | whoever starts a link, the moment it starts (`lane-runner.md`, step 6) | `lane=<lane-id> link=<link> pid=<pid or inline>` |
+| `SPAWNED` | whoever starts a link, the moment it starts (`lane-runner.md`, step 6) | `lane=<lane-id> link=<link> pid=<pid or inline> boot=<boot marker>` |
 | `ASKED` | Assemble, when it stops to ask the human instead of retrying | `link=<link> reason=<one word>` |
+
+`boot=` is this machine's boot marker, printed by `python .specify/extensions/aididit/scripts/resume-scan.py --boot-id`; leave the field out if that prints nothing. After a reboot the recorded pid can belong to an unrelated process, so the resume check counts a link as running only when its `SPAWNED` entry's `boot=` matches the current boot and the pid is alive. A `SPAWNED` entry with no `boot=` (older, or written where the marker is unavailable) is treated as not running.
 
 A link with a `SPAWNED` or `START` entry and no later `FINISH` was cut off. A `FINISH` whose next link has no `SPAWNED` or `START` after it is a handoff that never fired.
 

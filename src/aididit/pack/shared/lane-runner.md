@@ -26,7 +26,7 @@ An agent's in-process subagents (for example a task or sub-agent tool) are fine 
 3. **Sanitize it** (next section).
 4. **Write it** to `.specify/aididit/lanes/<lane-id>/<next-link>.prompt.md` and read it back.
 5. **Start the next link** for your mode (below).
-6. **Verify it started** and append a `SPAWNED` entry to `ledger.md` the moment it starts, before anything else (`lane-contract.md` §3, Entry lines): `lane=<lane-id> link=<next-link> pid=<pid>` with the pid from the `SPAWNED` line under `claude` and `claude-remote`, and `pid=inline` under `inline`.
+6. **Verify it started** and append a `SPAWNED` entry to `ledger.md` the moment it starts, before anything else (`lane-contract.md` §3, Entry lines): `lane=<lane-id> link=<next-link> pid=<pid>` with the pid from the `SPAWNED` line under `claude` and `claude-remote`, and `pid=inline` under `inline`, followed by `boot=$(python .specify/extensions/aididit/scripts/resume-scan.py --boot-id)` (omit the field if that prints nothing). The `boot=` marker is what lets the resume check tell this process from an unrelated one that reuses the pid after a reboot; an entry without it is treated as not running.
 
 ## Prompt sanitization
 

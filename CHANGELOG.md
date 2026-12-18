@@ -17,7 +17,10 @@ All notable changes to this project are documented here. The format follows
   previous one has written its own `START` entry. A link cut off twice in a row is not retried: Assemble
   records `ASKED` and tells the human. The report and the resume file name every lane resumed and what
   was redone. The ledger gains four defined entry lines (`START`, `FINISH`, `SPAWNED`, `ASKED`) in the
-  lane contract. The batch size and the 10-minute wait are starting values, not measurements.
+  lane contract. A link counts as still running only if its `SPAWNED` entry carries the current
+  boot's marker (`resume-scan.py --boot-id`) and its pid is alive, because after a reboot the old pid
+  can belong to an unrelated process; the liveness check uses a real probe on each OS, not signal 0
+  on Windows. The batch size and the 10-minute wait are starting values, not measurements.
 
 ## [0.2.4] - 2026-11-12
 

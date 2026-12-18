@@ -153,6 +153,9 @@ start and no finish was cut off.
 | `ASK` | The link was cut off twice in a row: never retried. Assemble records `ASKED` and tells you |
 | `HELD`, `RUNNING`, `AWAIT-MERGE` | Left alone, and listed in the report |
 
+A link counts as still running only if its `SPAWNED` entry carries the current boot's marker and its
+pid is alive, because after a reboot an old pid can belong to an unrelated process.
+
 Lanes come back `lanes.resume_batch_size` at a time (2 by default, never above `lanes.max_parallel`),
 and the next batch starts only when every link of the previous one has written its own `START`
 entry, so the model endpoint is not swamped the moment the machine comes up. A batch that has not

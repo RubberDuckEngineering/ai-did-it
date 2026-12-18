@@ -166,10 +166,10 @@ Use `python3` or `py -3` where that is the interpreter's name. On a box nothing 
 | `NEXT <lane> <link> [batch=<k>]` | The link before it finished and this one never began | Start it exactly once: launch it per `lane-runner.md` and append its `SPAWNED` entry the moment it starts, before anything else, so the next scan does not start it again |
 | `ASK <lane> <link> cut-off=<n>` | The link was cut off twice in a row | Never retry. Append `ASKED link=<link> reason=cut-off-twice` to the lane's ledger, mark the lane `BLOCKED` in the resume file, and tell the human the lane, the link and where its log is |
 | `HELD <lane> <link>` | The human was already asked and has not restarted it | Do not restart it; list it again in the report |
-| `RUNNING <lane> <link>` | Its process is still alive | Leave it; list it in the resume file |
+| `RUNNING <lane> <link>` | Its process is still alive and was started in this boot | Leave it; list it in the resume file |
 | `AWAIT-MERGE <lane> deliver` | The PR is green and waits for the merge | Nothing now: the merge check in Phase 3 handles it |
 
-Resumed lanes count against `lanes.max_parallel` when Phase 2 starts new ones. Record each resumed lane (lane, link, batch and what was redone) for the report in Phase 4 and for the resume file.
+Write each link's `SPAWNED` entry (with its `boot=` marker, `lane-contract.md` section 3) the moment you start it, and under `inline` its `START` entry as the link's first action, before you run the scan again: the scan counts a link with either entry as begun, which is what keeps `NEXT` from printing twice. Resumed lanes count against `lanes.max_parallel` when Phase 2 starts new ones. Record each resumed lane (lane, link, batch and what was redone) for the report in Phase 4 and for the resume file.
 
 > Status: "Resuming {n} lanes in {b} batches..." (only when the scan printed a `RESUME` or `NEXT` line)
 

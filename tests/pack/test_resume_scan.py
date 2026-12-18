@@ -17,10 +17,12 @@ Acceptance criteria
 
 from __future__ import annotations
 
+import ctypes
 import importlib.util
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -54,7 +56,7 @@ def _lane(lanes, name, *entries, prompt=False):
 
 def _run(scan, lanes, alive=(), **kwargs):
     running = {str(pid) for pid in alive}
-    return scan.scan(lanes, is_alive=lambda pid: pid in running, **kwargs)
+    return scan.scan(lanes, is_alive=lambda pid, boot: pid in running, **kwargs)
 
 
 def test_an_untouched_box_has_nothing_to_resume(scan, tmp_path):
@@ -245,7 +247,7 @@ def test_a_batch_size_without_a_lane_cap_is_used_as_given(scan, tmp_path, capsys
     for n in range(1, 4):
         _lane(lanes, f"l{n}-a", f"SPAWNED lane=l{n}-a link=draft pid={n}")
 
-    assert scan.main(["--lanes-dir", str(lanes), "--batch-size", "2"], is_alive=lambda p: False) == 1
+    assert scan.main(["--lanes-dir", str(lanes), "--batch-size", "2"], is_alive=lambda p, b: False) == 1
     assert [line.rsplit(" ", 1)[1] for line in capsys.readouterr().out.splitlines()] == [
         "batch=1",
         "batch=1",
@@ -297,7 +299,7 @@ def test_main_exits_one_when_something_needs_starting_and_zero_otherwise(scan, t
     _lane(lanes, "l2-b", "FINISH link=tidy outcome=complete")
 
     code = scan.main(
-        ["--lanes-dir", str(lanes), "--batch-size", "2", "--max-parallel", "3"], is_alive=lambda p: False
+        ["--lanes-dir", str(lanes), "--batch-size", "2", "--max-parallel", "3"], is_alive=lambda p, b: False
     )
 
     assert code == 1
@@ -305,7 +307,7 @@ def test_main_exits_one_when_something_needs_starting_and_zero_otherwise(scan, t
 
     quiet = tmp_path / "quiet"
     _lane(quiet, "l1-a", "FINISH link=tidy outcome=complete")
-    assert scan.main(["--lanes-dir", str(quiet)], is_alive=lambda p: False) == 0
+    assert scan.main(["--lanes-dir", str(quiet)], is_alive=lambda p, b: False) == 0
     assert capsys.readouterr().out == ""
 
 
@@ -314,38 +316,226 @@ def test_main_treats_held_and_running_and_waiting_lanes_as_nothing_to_start(scan
     _lane(lanes, "l1-a", "SPAWNED lane=l1-a link=draft pid=100")
     _lane(lanes, "l2-b", "FINISH link=deliver outcome=awaiting-merge")
 
-    assert scan.main(["--lanes-dir", str(lanes)], is_alive=lambda p: p == "100") == 0
+    assert scan.main(["--lanes-dir", str(lanes)], is_alive=lambda p, b: p == "100") == 0
 
 
 def test_main_defaults_to_the_project_lane_folder(scan, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     _lane(tmp_path / ".specify" / "aididit" / "lanes", "l1-a", "SPAWNED lane=l1-a link=draft pid=1")
 
-    assert scan.main([], is_alive=lambda p: False) == 1
+    assert scan.main([], is_alive=lambda p, b: False) == 1
     assert capsys.readouterr().out == "RESUME l1-a draft cut-off=1\n"
 
 
-def test_the_real_liveness_check_tells_a_running_process_from_a_dead_one(scan):
+class _Call:
+    """A Windows function the probe may annotate with `restype` and `argtypes`, as ctypes allows."""
+
+    def __init__(self, function):
+        self.function = function
+
+    def __call__(self, *args):
+        return self.function(*args)
+
+
+class _Kernel32:
+    """The three Windows calls the probe makes, with the answers a test chooses."""
+
+    def __init__(self, handle=1234, exit_code=259, read_ok=1, ticks=7_200_000):
+        self.handle, self.exit_code, self.read_ok, self.ticks = handle, exit_code, read_ok, ticks
+        self.opened, self.closed = [], []
+        self.OpenProcess = _Call(self._open)
+        self.GetExitCodeProcess = _Call(self._code)
+        self.CloseHandle = _Call(self._close)
+        self.GetTickCount64 = _Call(self._tick)
+
+    def _open(self, access, inherit, pid):
+        self.opened.append((access, inherit, pid))
+        return self.handle
+
+    def _code(self, handle, ref):
+        ref._obj.value = self.exit_code
+        return self.read_ok
+
+    def _close(self, handle):
+        self.closed.append(handle)
+
+    def _tick(self):
+        return self.ticks
+
+
+def test_a_running_process_is_alive_and_a_finished_one_is_not(scan):
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
 
-    assert scan._alive(str(os.getpid())) is True
-    assert scan._alive(str(child.pid)) is False
-    assert scan._alive("inline") is False
+    assert scan._pid_alive(os.getpid()) is True
+    assert scan._pid_alive(child.pid) is False
 
 
-def test_a_process_we_may_not_signal_still_counts_as_alive(scan, monkeypatch):
+def test_a_pid_that_cannot_exist_is_not_alive_and_never_signals_a_group(scan):
+    def no_signal_to_a_group(pid, sig):
+        raise AssertionError(f"pid {pid} would signal a whole group")
+
+    assert scan._pid_alive(2_147_483_000) is False
+    assert scan._pid_alive(0, platform="linux", kill=no_signal_to_a_group) is False
+    assert scan._pid_alive(-1, platform="linux", kill=no_signal_to_a_group) is False
+
+
+def test_a_process_we_may_not_signal_still_counts_as_alive(scan):
     def refuse(pid, sig):
         raise PermissionError
 
-    monkeypatch.setattr(os, "kill", refuse)
+    def vanish(pid, sig):
+        raise ProcessLookupError
 
-    assert scan._alive("1") is True
+    def overflow(pid, sig):
+        raise OverflowError
+
+    assert scan._pid_alive(7, platform="linux", kill=refuse) is True
+    assert scan._pid_alive(7, platform="linux", kill=vanish) is False
+    assert scan._pid_alive(7, platform="linux", kill=overflow) is False
+
+
+def test_on_windows_the_probe_asks_the_system_and_never_sends_a_signal(scan):
+    def signal_zero_is_ctrl_c(pid, sig):
+        raise AssertionError("signal 0 must not be used on Windows")
+
+    kernel32 = _Kernel32()
+
+    assert scan._pid_alive(55, platform="win32", kill=signal_zero_is_ctrl_c, kernel32=kernel32) is True
+    assert kernel32.opened == [(0x1000, 0, 55)]
+    assert kernel32.closed == [1234]
+
+
+def test_on_windows_a_process_that_exited_or_cannot_be_opened_is_not_alive(scan):
+    exited = _Kernel32(exit_code=0)
+    unopenable = _Kernel32(handle=0)
+    unreadable = _Kernel32(read_ok=0)
+
+    assert scan._pid_alive(55, platform="win32", kernel32=exited) is False
+    assert exited.closed == [1234]
+    assert scan._pid_alive(55, platform="win32", kernel32=unopenable) is False
+    assert unopenable.closed == []
+    assert scan._pid_alive(55, platform="win32", kernel32=unreadable) is False
+    assert unreadable.closed == [1234]
+
+
+def test_the_windows_library_is_loaded_from_ctypes(scan, monkeypatch):
+    fake = types.SimpleNamespace(kernel32=_Kernel32())
+    monkeypatch.setattr(ctypes, "windll", fake, raising=False)
+
+    assert scan._kernel32() is fake.kernel32
+    assert scan._pid_alive(9, platform="win32") is True
+    assert scan._boot_id(platform="win32").startswith("win:")
+
+
+def test_the_boot_marker_comes_from_the_platforms_own_source(scan, monkeypatch, tmp_path):
+    boot_file = tmp_path / "boot_id"
+    boot_file.write_text("1f3c-aa\n", encoding="utf-8")
+    monkeypatch.setattr(scan, "BOOT_ID_FILE", boot_file)
+
+    assert scan._boot_id(platform="linux") == "1f3c-aa"
+
+    def sysctl(argv, **kwargs):
+        assert argv == ["sysctl", "-n", "kern.boottime"]
+        return types.SimpleNamespace(stdout="{ sec = 1766000000, usec = 5 } Thu Dec 18 10:00:00 2026\n")
+
+    monkeypatch.setattr(scan.subprocess, "run", sysctl)
+    assert scan._boot_id(platform="darwin") == "mac:1766000000"
+
+    kernel32 = _Kernel32(ticks=3_600_000)
+    assert scan._boot_id(platform="win32", kernel32=kernel32, now=lambda: 1_766_000_000.0) == "win:29433273"
+
+
+def test_a_boot_marker_that_cannot_be_read_is_empty(scan, monkeypatch, tmp_path):
+    monkeypatch.setattr(scan, "BOOT_ID_FILE", tmp_path / "missing")
+    assert scan._boot_id(platform="linux") == ""
+
+    def broken(argv, **kwargs):
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(scan.subprocess, "run", broken)
+    assert scan._boot_id(platform="darwin") == ""
+
+    monkeypatch.setattr(
+        scan.subprocess, "run", lambda argv, **kw: types.SimpleNamespace(stdout="no time here")
+    )
+    assert scan._boot_id(platform="darwin") == ""
+    assert scan._boot_id(platform="plan9") == ""
+
+
+def test_a_recorded_boot_marker_must_match_the_current_one(scan):
+    assert scan._same_boot("abc", "abc") is True
+    assert scan._same_boot("abc", "abd") is False
+    assert scan._same_boot("", "abc") is False
+    assert scan._same_boot("abc", "") is False
+    assert scan._same_boot("", "") is False
+
+
+def test_a_windows_boot_time_may_drift_by_a_minute_but_no_more(scan):
+    assert scan._same_boot("win:29433333", "win:29433334") is True
+    assert scan._same_boot("win:29433333", "win:29433332") is True
+    assert scan._same_boot("win:29433333", "win:29433335") is False
+    assert scan._same_boot("win:29433333", "mac:29433333") is False
+
+
+def test_a_live_pid_from_an_earlier_boot_is_not_the_link_that_was_running(scan, monkeypatch):
+    monkeypatch.setattr(scan, "_boot_id", lambda: "boot-now")
+    mine = str(os.getpid())
+
+    assert scan._alive(mine, "boot-now") is True
+    assert scan._alive(mine, "boot-before") is False
+    assert scan._alive(mine, "") is False
+    assert scan._alive("inline", "boot-now") is False
+    assert scan._alive("", "boot-now") is False
+
+
+def test_a_box_that_cannot_name_its_boot_never_trusts_a_pid(scan, monkeypatch):
+    monkeypatch.setattr(scan, "_boot_id", lambda: "")
+
+    assert scan._alive(str(os.getpid()), "boot-before") is False
+
+
+def test_this_machine_names_its_boot_and_a_link_it_just_started_counts_as_running(scan):
+    marker = scan._boot_id()
+
+    assert marker != ""
+    assert scan._alive(str(os.getpid()), marker) is True
+
+
+def test_the_scan_resumes_a_lane_whose_recorded_pid_now_belongs_to_another_process(
+    scan, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(scan, "_boot_id", lambda: "boot-now")
+    lanes = tmp_path / "lanes"
+    pid = os.getpid()
+    _lane(lanes, "l1-same-boot", f"SPAWNED lane=l1-same-boot link=draft pid={pid} boot=boot-now")
+    _lane(lanes, "l2-after-reboot", f"SPAWNED lane=l2-after-reboot link=draft pid={pid} boot=boot-before")
+    _lane(lanes, "l3-no-marker", f"SPAWNED lane=l3-no-marker link=draft pid={pid}")
+
+    assert scan.scan(lanes) == [
+        "RUNNING l1-same-boot draft",
+        "RESUME l2-after-reboot draft cut-off=1",
+        "RESUME l3-no-marker draft cut-off=1",
+    ]
+
+
+def test_the_boot_marker_flag_prints_it_or_says_it_could_not(scan, monkeypatch, capsys):
+    monkeypatch.setattr(scan, "_boot_id", lambda: "boot-now")
+    assert scan.main(["--boot-id"]) == 0
+    assert capsys.readouterr().out == "boot-now\n"
+
+    monkeypatch.setattr(scan, "_boot_id", lambda: "")
+    assert scan.main(["--boot-id"]) == 3
+    assert capsys.readouterr().out == ""
 
 
 def test_the_script_runs_as_a_program_and_its_exit_code_is_the_check(tmp_path):
     lanes = tmp_path / "lanes"
-    _lane(lanes, "l1-a", f"SPAWNED lane=l1-a link=draft pid={DEAD}")
+    boot = subprocess.run(
+        [sys.executable, str(PACK_DIR / SCAN), "--boot-id"], capture_output=True, text=True, check=False
+    )
+    assert boot.returncode == 0 and boot.stdout.strip()
+    _lane(lanes, "l1-a", f"SPAWNED lane=l1-a link=draft pid={DEAD} boot={boot.stdout.strip()}")
 
     run = subprocess.run(
         [sys.executable, str(PACK_DIR / SCAN), "--lanes-dir", str(lanes)],

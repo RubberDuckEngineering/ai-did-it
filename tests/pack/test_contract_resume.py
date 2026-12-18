@@ -96,7 +96,9 @@ def test_assemble_says_what_to_do_with_every_action_the_scan_prints():
     scan = _scan()
 
     for action in scan.ACTIONS:
-        assert re.search(rf"`{re.escape(action)}[ `]", phase0), f"Phase 0 must say what to do with {action}"
+        assert re.search(rf"^\| `{re.escape(action)} <lane>", phase0, re.M), (
+            f"Phase 0 must say what to do with {action}"
+        )
 
 
 def test_a_link_cut_off_twice_is_asked_about_never_retried():
@@ -142,3 +144,25 @@ def test_the_batch_size_is_a_config_key_with_one_default_in_the_template_and_the
     assert isinstance(default, int) and 1 <= default <= config["lanes"]["max_parallel"]
     assert f"`{default}`" in row
     assert KEY in _text(ASSEMBLE)
+
+
+def test_the_lane_contract_records_the_boot_marker_and_distrusts_an_entry_without_one():
+    section = _section(_text(CONTRACT), "## 3. The lane ledger")
+
+    assert "boot=<boot marker>" in section
+    assert "--boot-id" in section
+    assert "no `boot=`" in section and "not running" in section
+
+
+def test_the_runner_writes_the_boot_marker_with_every_spawned_entry():
+    steps = _section(_text(RUNNER), "## Step by step, at every link boundary")
+
+    assert "boot=$(python .specify/extensions/aididit/scripts/resume-scan.py --boot-id)" in steps
+    assert "without it is treated as not running" in steps
+
+
+def test_assemble_writes_the_start_marker_before_it_scans_again():
+    phase0 = _section(_text(ASSEMBLE), "## Phase 0: Preflight")
+
+    assert "before you run the scan again" in phase0
+    assert "keeps `NEXT` from printing twice" in phase0
