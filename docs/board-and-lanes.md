@@ -230,6 +230,34 @@ and pushes to the default branch, a `crash/*` push starts nothing. If a workflow
 each crash branch starts it; exclude them with `branches-ignore: ['crash/**']` under `push:`, or accept
 the cost, which is one run per crash.
 
+## 🧭 A Lost Box: Finding the Stories on the Remote
+
+A lane's ledger, prompt files and handoff note live on one box. When that box is lost, the replacement's
+resume check prints nothing, and until now a person had to remember which stories were in flight and start
+Iterate on each. With the pushes after every task (above), the work itself is on the remote; Assemble's
+Phase 0f now finds it. It runs `scripts/rebuild-lanes.py`, which reads the remote's branches and says what
+each one is:
+
+| It lists | Meaning |
+|---|---|
+| `LANE` | Unfinished tasks (the `[X]` boxes in the `tasks.md` the branch added), a board item that is not Done, and no open or merged pull request |
+| `HAS-PR`, `FINISHED`, `KNOWN` | Left alone: it has a PR, every task is done and no PR exists (Phase 3 never ran), or a lane folder already names it |
+| `CRASH` | A `crash/*` branch: for a person to look at, never a lane |
+| `UNPLACED`, `PR-UNKNOWN` | It cannot be placed (no `tasks.md`, no board item, the item is Done) or the PR list cannot be trusted |
+
+By default it only lists. `rebuild:yes` in Assemble's input makes it write the least lane state the resume
+scan needs: a `REBUILT` ledger entry that says which branch, which commit and when, and no `START` or
+`FINISH` it could not know, and a minimal handoff note. The scan then starts Iterate on the branch, which
+reads the boxes and carries on at the first unfinished task. The script is read-only on the remote (a fetch
+updates only this clone's own remote-tracking refs), never runs `gh`, and writes only under
+`.specify/aididit/lanes/`.
+
+Two things to know. A rebuilt lane has **no allowed paths** until you fill them in its `handoff.md`, so a later
+crash stops and asks (`no-areas`) rather than guessing. And with the markdown board the board file is lost
+with the box unless you committed it: with no item to match, nothing is placed and nothing is rebuilt, only
+listed. `gh pr list --limit 500` silently drops older PRs, so a list as long as its limit is treated as
+unknown and nothing is rebuilt on it.
+
 ## 🗃️ What Lives Where
 
 ```mermaid
@@ -262,4 +290,5 @@ flowchart TB
 - Every spawned link is checked for a live pid and logged. An invisible lane counts as a failed lane.
 - A cut-off lane is resumed from its ledger in small batches, and asked about after a second cut-off.
 - Every finished task is pushed, so a lost machine costs at most one task; a push never forces and never goes to the default branch.
+- A lost box is not a lost story: a fresh box lists the lanes the remote still holds and, when asked, rebuilds them from the `[X]` boxes, never inventing ledger history.
 - A crash's leftovers are committed on a `crash/<lane>/<utc>` branch before anything is cleaned, pushed only through the gates, and never merged or deleted; anything outside the lane's allowed areas stops the lane.

@@ -88,7 +88,7 @@ Never share a folder between lanes. Some agents grant a session access to the fo
 
 ### Entry lines
 
-A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no spaces, and free text may follow them. Assemble's resume check (`scripts/resume-scan.py`) reads these four kinds and ignores every other line.
+A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no spaces, and free text may follow them. Assemble's resume check (`scripts/resume-scan.py`) reads these five kinds and ignores every other line.
 
 | Kind | Written by | Fields |
 |---|---|---|
@@ -96,6 +96,7 @@ A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no 
 | `FINISH` | the link, at transition step 3 after the handoff note is on disk | `link=<link> outcome=<outcome>`, where the outcome is `handoff` (any link handing to the next), `awaiting-merge` (Deliver, stopped at PR green under `delivery.merge: human`), `merged` (Deliver, merged under `auto`), `declined` or `discharged` (Ideate, lane ends), or `complete` (Tidy, lane ends) |
 | `SPAWNED` | whoever starts a link, the moment it starts (`lane-runner.md`, step 6) | `lane=<lane-id> link=<link> pid=<pid or inline> boot=<boot marker>` |
 | `ASKED` | Assemble, when it stops to ask the human instead of retrying | `link=<link> reason=<one word>` |
+| `REBUILT` | `scripts/rebuild-lanes.py`, when it recreates a lane from a remote branch after a box was lost | `link=<link that starts next> lane=<lane-id> branch=<branch> item=<item-ref> sha=<sha> next=<task> done=<n> total=<n>` |
 
 `boot=` is this machine's boot marker, printed by `python .specify/extensions/aididit/scripts/resume-scan.py --boot-id`; leave the field out if that prints nothing. After a reboot the recorded pid can belong to an unrelated process, so the resume check counts a link as running only when its `SPAWNED` entry's `boot=` matches the current boot and the pid is alive. A `SPAWNED` entry with no `boot=` (older, or written where the marker is unavailable) is treated as not running.
 
@@ -237,6 +238,12 @@ A glob is matched against a repo-relative path written with `/`, with no `..`, n
 A link cut off by a crash can leave unsaved changes in its worktree. When the resume check prints `RESUME` for a lane, Assemble runs `scripts/set-aside.py` for that lane before it relaunches the link (Assemble, Phase 0e). The script moves the leftovers only when a crash is on record and every change is a plain file change inside the lane's allowed areas. It commits them on a branch `crash/<lane-id>/<utc>` and switches the worktree back to the lane's branch, which leaves its tree clean. No `git clean`, `git reset`, `git stash` or checkout runs, and ignored files are never touched. The branch is pushed only through `push-branch.py` with the project's gates. A crash branch is a record, never work to merge: no lane, stage or script merges or deletes one, and the human decides what to recover from it. Until a push of it has succeeded, every report names it "local only, not yet saved off the box".
 
 It stops and asks, and moves nothing, for: a dirty tree with no crash on record (the stop every clean-tree gate has always had); a link cut off twice or still running; any path outside the allowed areas, so a tree with changes both inside and outside stops whole; a symlink, a path that resolves outside the repository, a submodule or a nested repository; a merge, rebase, cherry-pick, revert or bisect in progress, unmerged paths, or a stale `index.lock`; a HEAD that is detached or not the branch named in the handoff note; and a crash branch name that already exists. If a gate fails or no gate is configured, nothing is pushed: the leftovers stay on the local crash branch and the lane stops and asks. If the remote cannot be reached, the push is recorded as `PUSHFAIL` and the lane carries on, and every later per-task push retries it. Rework is the one task that was in progress: the relaunched link restarts from its first unfinished task and never recovers from the crash branch.
+
+### Rebuilding lanes after a lost box
+
+A lane's ledger, prompt files and handoff note are runtime state on one box, so a lost box takes every lane with it. Assemble's rebuild check (Phase 0f, `scripts/rebuild-lanes.py`) reads the remote and lists the branches that look like lanes in flight: an unfinished `tasks.md` (the one the branch added or changed against the default branch), a board item that is not Done, and no open or merged pull request. It lists every run and rebuilds only when asked (`rebuild:yes`). The script is read-only on the remote: `git fetch --prune` updates this clone's own remote-tracking refs and nothing else, and the script runs no command that could push, delete or rename a remote branch. It writes only the lane folders under `.specify/aididit/lanes/` and commits nothing.
+
+A rebuilt lane gets the id a direct run would use for its item, a `REBUILT` ledger entry (the branch, its commit, when, and the resume point read from the boxes: no `START`, no `FINISH`, no history it cannot know) and a minimal `handoff.md` whose `allowed paths:` is empty, so a later crash stops with `no-areas` until a person fills it in. The scan then prints `NEXT <lane> iterate`. A `crash/*` branch is listed for the human and never a lane. A pull-request list with as many entries as its limit may have been cut off, so no branch's PR state is then known and nothing is rebuilt. A branch that is already a lane (a lane folder names it), has an open or merged PR, has every task done, or cannot be placed is listed and left alone.
 
 ## 7. Stop points
 

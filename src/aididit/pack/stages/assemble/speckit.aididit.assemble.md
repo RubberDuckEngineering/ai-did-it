@@ -139,7 +139,7 @@ A board this command cannot read is a hard stop, never an assumed-empty column. 
 
 > Status: "Assembling: preflight checks..."
 
-**0a. Input guard.** After stripping any trigger phrase, accept only a board or status override, `cap:N` (a positive integer), or "full auto mode". Reject shell metacharacters and path traversal; stop with usage.
+**0a. Input guard.** After stripping any trigger phrase, accept only a board or status override, `cap:N` (a positive integer), `rebuild:yes` (Phase 0f), or "full auto mode". Reject shell metacharacters and path traversal; stop with usage.
 
 **0b. Tooling and connectivity** (run the probes in parallel):
 
@@ -190,6 +190,29 @@ A `NEXT` line needs no set-aside: the link before it finished through the clean-
 Write each link's `SPAWNED` entry (with its `boot=` marker, `lane-contract.md` section 3) the moment you start it, and under `inline` its `START` entry as the link's first action, before you run the scan again: the scan counts a link with either entry as begun, which is what keeps `NEXT` from printing twice. Resumed lanes count against `lanes.max_parallel` when Phase 2 starts new ones. Record each resumed lane (lane, link, batch and what was redone) for the report in Phase 4 and for the resume file.
 
 > Status: "Resuming {n} lanes in {b} batches..." (only when the scan printed a `RESUME` or `NEXT` line)
+
+**0f. Rebuild check.** A lost box takes its lane ledgers, prompt files and handoff notes with it, so on the replacement the scan above prints nothing and no lane restarts by itself. Ask the remote what is still there. This lists every run; it writes only when the input says `rebuild:yes`. In a temporary folder:
+
+1. Write `items.tsv` from the board you already read: one `<item-ref><TAB><column>` line for every item in every column.
+2. Write `prs.json` with `gh pr list --state all --json headRefName,number,state --limit 500` (or the host's equivalent, same shape and the same limit).
+3. Run, from the primary checkout, adding `--rebuild` only for `rebuild:yes`:
+
+```
+python .specify/extensions/aididit/scripts/rebuild-lanes.py --default-branch <delivery.default_branch> --items <folder>/items.tsv --prs <folder>/prs.json
+```
+
+The script reads the remote and writes nothing outside `.specify/aididit/lanes/`; `git fetch --prune` only updates this clone's own remote-tracking refs. Exit 3 (`STOP remote-unreachable`): tell the human and go on. Otherwise act on each line:
+
+| Line | Do |
+|---|---|
+| `LANE <branch> item=... lane=... next=<task> ...` | An unfinished story with no open or merged PR. Without `rebuild:yes`: list it for the human and say `rebuild:yes` would restart it. With it, the script already wrote `<lane>/ledger.md` (a `REBUILT` entry) and `handoff.md`, and prints `REBUILT <branch> lane=<lane>` |
+| `HAS-PR`, `FINISHED`, `KNOWN` | Nothing to do. Mention `FINISHED` (every task done, no PR) in the report: its Phase 3 never ran |
+| `PR-UNKNOWN <branch> ... reason=...` | The PR list was missing or may have been cut off (as many entries as the limit): nothing is rebuilt on a guess. Raise the limit or fix the file and run again |
+| `CRASH <branch>` | A crash branch (`lane-contract.md`, Crash leftovers). List it for the human; never a lane |
+| `UNPLACED <branch> reason=...` | The branch cannot be placed (no tasks.md, several, no board item, the item is Done, no task lines, or the lane id is taken). List it for the human and leave it alone |
+| `NOTE ...` | A rebuilt lane has no allowed paths; tell the human to fill in the lane's `handoff.md`, or a later crash stops with `no-areas` |
+
+For each `REBUILT` lane: create its worktree from the existing remote branch (as 1d does, but `git worktree add <path> --track -b <branch> origin/<branch>`), set the `worktree:` line of its `handoff.md`, compose `iterate.prompt.md` per `lane-runner.md` step 2, then run the scan from 0e once more: it prints `NEXT <lane> iterate`, which you act on like any `NEXT` line. Record each rebuilt lane, and every `CRASH`, `UNPLACED` and `FINISHED` branch, for the report and the resume file.
 
 > Status: "Preflight green. {N} items queued. Runner: {runner}."
 
@@ -277,6 +300,8 @@ Per lane: PR appears, record the URL. PR merges, Investigate starts (from you in
 | l2-cache | `<item-ref>` | infra | n/a | n/a | n/a | n/a | n/a | n/a | **Declined at Ideate** | panel 3-1, cited; spun off ... |
 
 Plus: lanes run in parallel versus serialized, panel decisions of note with citations, any `BLOCKED` or `MANUAL` lanes and why, Investigate verdicts, Tidy status per merged lane, method-file edits that lanes proposed with what was done about each (upstream drafts by file path), and whether the board has uncommitted changes.
+
+**Rebuilt this run.** If Phase 0f was asked to rebuild, list each lane it recreated (lane, branch, the task it resumes at), and under it every remote branch it listed and left alone: `CRASH`, `UNPLACED`, `FINISHED`, `PR-UNKNOWN`, each with its reason. Say that a rebuilt lane has no allowed paths until a person fills them in. Without `rebuild:yes`, list the `LANE` lines as "would be rebuilt with `rebuild:yes`".
 
 **Resumed this run.** If Phase 0e resumed any lane, add a second table, so the human sees it at the next check-in:
 

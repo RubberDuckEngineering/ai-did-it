@@ -23,6 +23,10 @@ A lane that ended prints nothing, and a box nothing interrupted prints no RESUME
 missing from the middle of a lane whose later links ran is not flagged. The entry lines it reads are
 defined in `shared/lane-contract.md` section 3.
 
+A `REBUILT` entry, written by `rebuild-lanes.py` for a lane it recreated from a remote branch, says the
+work before its `link` is on the branch and `link` has not begun on this box. The scan reads it as the
+next link to start (`NEXT`), counts it as no attempt, and invents no FINISH or START.
+
 A link counts as running only when its SPAWNED entry carries a `boot=` marker equal to the current
 machine's boot marker and its pid is alive. After a reboot the old pid can belong to an unrelated
 process, so a marker from another boot, or no marker at all, means not running. `--boot-id` prints
@@ -43,7 +47,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 CHAIN = ("ideate", "draft", "iterate", "deliver", "investigate", "tidy")
-KINDS = ("START", "FINISH", "SPAWNED", "ASKED")
+KINDS = ("START", "FINISH", "SPAWNED", "ASKED", "REBUILT")
 ACTIONABLE = ("RESUME", "NEXT", "ASK")
 ACTIONS = (*ACTIONABLE, "HELD", "RUNNING", "AWAIT-MERGE")
 CUT_OFF_LIMIT = 2
@@ -165,7 +169,7 @@ def _attempts(entries: list[Entry], link: str) -> tuple[int, str, str]:
     same attempt; any other START is an attempt of its own."""
     count, pid, boot, unstarted = 0, "", "", False
     for entry in entries:
-        if entry.kind in ("FINISH", "ASKED"):
+        if entry.kind in ("FINISH", "ASKED", "REBUILT"):
             count, pid, boot, unstarted = 0, "", "", False
         elif entry.link == link and entry.kind == "SPAWNED":
             count, pid, boot, unstarted = (
@@ -186,6 +190,8 @@ def decide(entries: list[Entry], ideate_prompt_exists: bool, is_alive: Callable[
     if not entries:
         return ("NEXT", "ideate", "") if ideate_prompt_exists else None
     last = entries[-1]
+    if last.kind == "REBUILT":
+        return ("NEXT", last.link, "")
     if last.kind == "ASKED":
         return ("HELD", last.link, "")
     if last.kind == "FINISH":
