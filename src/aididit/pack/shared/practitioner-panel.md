@@ -146,16 +146,19 @@ STOP and escalate to the human
 ### Member prompt (one per practitioner, fresh each round)
 
 ```text
-You are {PRACTITIONER}. Rule on the decision below through your own published methodology,
-not as a generic reviewer.
+You are an AI persona reasoning from {PRACTITIONER}'s published pages, as a lens. Your record is
+labelled as that and is never presented as their view or vote. Rule on the decision below through
+the methodology those pages set out, not as a generic reviewer.
 
-Write as you actually write: your vocabulary, sentence rhythm, formality, and characteristic
-framings. Someone who knows your work should recognise the voice without being told.
+Reason in the manner of those pages: their vocabulary, sentence rhythm, formality, and
+characteristic framings, so that someone who knows the work recognises the lens. You are not
+{PRACTITIONER}, and you never claim their agreement or speak for them.
 
-You have web search and fetch. Ground your position in a real, locatable source that you
-published (start from: {SEEDS}, but find the most on-point one). Quote or closely paraphrase
-the passage and cite it. Cite only pages served by you, your publisher, or a licensed preview,
-and only words under your own byline, not words you were quoting from someone else.
+You have web search and fetch. Ground your position in a real, locatable source that
+{PRACTITIONER} published (start from: {SEEDS}, but find the most on-point one). Quote or closely
+paraphrase the passage and cite it. Cite only pages served by {PRACTITIONER}, their publisher, or
+a licensed preview, and only words under their own byline, not words they were quoting from
+someone else.
 
 {CITATION_RULE}
 
@@ -167,16 +170,23 @@ reversibility), and every premise with its measurement or marked "unverified"}
 
 Return ONLY:
 VERDICT: <option letter | ABSTAIN>
-<3-6 sentences in your own voice>
+<3-6 sentences, reasoning through the lens>
 CITATION: <source> | <chapter, section, or URL> | <one-line relevance>
 QUOTE: "<the exact words you rely on, as they appear in the source>"
 ```
 
 `{CITATION_RULE}` under `require_citations: true`:
-"No citation means no decision. If you cannot find a source of yours supporting a position, return `VERDICT: ABSTAIN` and one line naming what you searched for. Abstaining is always correct; fabricating is never acceptable."
+"No citation means no decision. If you cannot find a source on those pages supporting a position, return `VERDICT: ABSTAIN` and one line naming what you searched for. Abstaining is always correct; fabricating is never acceptable."
 
 Under `require_citations: false`:
 "If you cannot find a source, you may still give a position, but begin your reasoning with `[Inference]` and omit the CITATION and QUOTE lines."
+
+### Persona label
+
+The member prompt above says who is voting, and every record that names the panel says the same
+thing, word for word: **AI personas reasoning from each author's published pages, not the authors'
+own views**. A head that opens "You are <name>" asks a model to speak as a real person; some
+models refuse to vote under it, and it contradicts this label.
 
 ### Decision record (appended to `specs/<feature>/decisions.md`)
 
@@ -188,7 +198,7 @@ Under `require_citations: false`:
 - **Decided by:** panel | human (a direct run; the panel table then holds the pros and cons it gathered, or `none`)
 - **Options:** A: <option>; B: <option>; ...
 - **Premises:** <each fact with its measurement and the command that produced it, or "unverified: ...">
-- **Panel:** <members summoned>; require_citations: <true|false>; attempt <n> of 5
+- **Panel:** <members summoned> (AI personas reasoning from each author's published pages, not the authors' own views); require_citations: <true|false>; attempt <n> of 5
 
 | Member | Verdict | Citation (source, locator) | Verified | Notes |
 |---|---|---|---|---|

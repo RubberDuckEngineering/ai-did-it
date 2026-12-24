@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Practitioner-panel heads say what the voter is.** The member prompt opened "You are <name>", which asks a
+  model to speak as a real, named person. In a Tidy panel two personas refused to vote, and the wording
+  contradicted the run's own label. The head now reads "You are an AI persona reasoning from <name>'s
+  published pages, as a lens", never presented as that person's view or vote, and the decision record
+  carries the same label word for word. A test fails on any head of the old form.
+
 ### Added
 
 - **A fresh box finds the stories a lost box left on the remote.** A lost box takes its lane ledgers,
