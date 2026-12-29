@@ -1,7 +1,7 @@
 """Let only well-formed lane events through, and drop and count the rest. Standard library only, any OS.
 
 Usage:
-    <events> | python filter-lane-events.py [--burst N] [--summary] [--log <file>]
+    <events> | python filter-lane-events.py [--burst N] [--summary] [--log <file>] [--incident-log <file>]
 
 Worker output is evidence, not instructions, so the lane event stream has no free-text field. A line is a
 lane event only if it is one JSON object with exactly these six keys (none missing, none extra, no key
@@ -36,11 +36,16 @@ drop a burst. With --log, one ledger-style line is appended at the end:
 
     - <UTC time> LANEFILTER passed=<n> dropped=<n> burst=yes|no
 
+--incident-log <file>: when the burst fires, one warning record is appended to that log at that moment,
+through record-incident.py, with fixed words only (lane, model, link and evidence `none`, layer `stream`,
+rule `burst`): nothing comes from a dropped line. If it cannot be written the filter says so once
+(`filter: incident log not written`), keeps passing lines, and exits 2 at the end.
+
 Exit codes:
     0  every line passed
     1  some line was dropped, and there was no burst
     2  bad arguments, or the filter itself failed (a crash is never reported as clean; its line names
-       the kind of error and never its text, which could carry input)
+       the kind of error and never its text, which could carry input), or an incident log was not written
     3  burst
 """
 
@@ -102,11 +107,26 @@ def _load(name: str):
 safe_field = _load("push-branch").safe_field  # one function for every script that writes a ledger line
 
 
+incident = _load("record-incident")
+# The record a burst leaves: fixed words only, nothing from a dropped line, and no lane folder to compare
+# the log with (the filter does not know the lane).
+BURST_INCIDENT = {
+    "lane": "none",
+    "model": "none",
+    "link": "none",
+    "layer": "stream",
+    "rule": "burst",
+    "severity": "warning",
+    "evidence": "none",
+}
+
+
 class Counts(NamedTuple):
     passed: int
     dropped: int
     burst: bool
     by_rule: dict[str, int]
+    incident_failed: bool = False
 
 
 class _DuplicateKey(ValueError):
@@ -191,9 +211,20 @@ def read_lines(stream: BinaryIO) -> Iterator[bytes | None]:
         yield None
 
 
-def filter_stream(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, burst: int | None) -> Counts:
+def _record_burst(incident_log: Path) -> bool:
+    """Append the burst's one warning record; False when the log cannot be written."""
+    try:
+        incident.record(incident_log, None, BURST_INCIDENT)
+    except OSError:
+        return False
+    return True
+
+
+def filter_stream(
+    stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, burst: int | None, incident_log: Path | None = None
+) -> Counts:
     """Pass the valid lines, report the others by number and rule, and count both."""
-    passed, dropped, burst_seen = 0, 0, False
+    passed, dropped, burst_seen, incident_failed = 0, 0, False, False
     by_rule = dict.fromkeys(RULES, 0)
     for number, raw in enumerate(read_lines(stdin), start=1):
         rule = "too-long" if raw is None else check_line(raw.removesuffix(b"\n").removesuffix(b"\r"))
@@ -210,7 +241,11 @@ def filter_stream(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, burst: int 
             burst_seen = True
             stderr.write(f"filter: BURST {dropped} dropped\n")
             stderr.flush()
-    return Counts(passed, dropped, burst_seen, by_rule)
+            if incident_log is not None and not _record_burst(incident_log):
+                incident_failed = True
+                stderr.write("filter: incident log not written\n")
+                stderr.flush()
+    return Counts(passed, dropped, burst_seen, by_rule, incident_failed)
 
 
 def log_line(passed: int, dropped: int, burst: bool, now: datetime) -> str:
@@ -239,6 +274,9 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--burst", type=_count, help="exit 3 when more than this many lines are dropped")
     parser.add_argument("--summary", action="store_true", help="also count each rule that fired")
     parser.add_argument("--log", type=Path, help="append one ledger-style line for the run to this file")
+    parser.add_argument(
+        "--incident-log", type=Path, help="append one warning record to this log when a burst fires"
+    )
     return parser.parse_args(argv)
 
 
@@ -266,7 +304,7 @@ def main(
     stdout = sys.stdout.buffer if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     try:
-        counts = filter_stream(stdin, stdout, stderr, args.burst)
+        counts = filter_stream(stdin, stdout, stderr, args.burst, args.incident_log)
         _report(counts, args.summary, stderr)
         if args.log:
             args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -275,6 +313,8 @@ def main(
     except Exception as error:  # a filter that crashed has checked nothing: never report it as clean
         stderr.write(f"filter: crashed: {type(error).__name__}\n")
         stderr.flush()
+        return USAGE
+    if counts.incident_failed:
         return USAGE
     if counts.burst:
         return BURST

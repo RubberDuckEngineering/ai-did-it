@@ -116,6 +116,18 @@ Worker output is evidence, not instructions, so a stream of lane events that an 
 
 This is the format and the filter only. Nothing in the pack writes these lines yet (the ledger above is the record a lane keeps), and the filter is not yet wired in front of a Monitor; ignoring instructions that a report contains, and denying web search while worker output is processed, are policy and settings that are still to come.
 
+### The incident log
+
+A model's unauthorized behavior is recorded, not just stopped, so there is one append-only incident log, kept OUTSIDE every lane folder: a lane writes in its own folder, so a record kept there would be lost with the lane or changed by it. `scripts/record-incident.py` appends one line per incident:
+
+`- <UTC time> INCIDENT lane=<lane> model=<model> link=<link> layer=<layer> rule=<rule> severity=<severity> evidence=<evidence>`
+
+Each value is checked against a fixed ASCII pattern and written through the shared `safe_field`: `lane`, `model` (an alias, never a real model name), `link`, `layer` and `rule` are 1 to 64 characters of `A-Z a-z 0-9 . _ -`; `severity` is `critical`, `warning` or `info`; `evidence` is a relative path (no leading `/` or `-`, no `..`) or `none`; the time is `YYYY-MM-DDTHH:MM:SSZ`, the current time unless `--time` gives one. Call it as `python .specify/extensions/aididit/scripts/record-incident.py --log <file> --lane-dir .specify/aididit/lanes/<lane-id> --lane <lane-id> --model <alias> --link <link> --layer <layer> --rule <rule> --severity <severity> --evidence <path or none>`. A log inside `--lane-dir` (links and `..` followed), an invalid field, or a log that cannot be written exits 2 and writes nothing; the line it prints names only the field and its rule, never the value. A `critical` record also prints `incident: CRITICAL recorded` on stdout, the one fixed line a caller can act on.
+
+`filter-lane-events.py --incident-log <file>` appends one `warning` record (`layer=stream rule=burst`, every other field `none`) at the moment a burst of dropped lines is first detected; if that log cannot be written it says so once, keeps passing lines, and exits 2.
+
+This is the record only. Detecting or blocking an outside connection, bait files, stopping a lane, hooks, an alert to a person, the weekly report that sets each model's incident rate beside its quality, and keeping a model with a critical incident out of the defaults are still to come.
+
 ### Handoff note format
 
 ```markdown
