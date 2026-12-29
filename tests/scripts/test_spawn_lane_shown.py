@@ -228,6 +228,13 @@ for _name, _separator in SEPARATORS.items():
         )
     )
 ROWS += [
+    # an unreadable line is shown trimmed of spaces and tabs at both ends, by both shells
+    Row(
+        "line-trailing-spaces",
+        b"models:\n  bad value   \t\n",
+        code=2,
+        stderr=f"spawn-lane: {CONFIG}: unreadable line in models: 'bad value' (expected 'key: value')\n",
+    ),
     # LF and CRLF configs read the same
     Row(
         "crlf-config",
