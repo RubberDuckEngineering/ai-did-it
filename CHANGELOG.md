@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A filter keeps only well-formed lane events.** Worker output is evidence, not instructions, so the lane
+  event stream has no free-text field: one JSON object per line with exactly the keys `ts`, `lane`, `link`,
+  `status`, `exit` and `ref`, each checked against a fixed pattern. The new `scripts/filter-lane-events.py`
+  reads lines on stdin, passes each valid one through unchanged and at once, and drops the rest without ever
+  echoing a dropped line, or any part of it: stderr names only the line's number and the rule it broke.
+  It ends with one count line, `--burst N` prints a distinct `BURST` line and exits 3 when more than N lines
+  were dropped, and `--log` appends a ledger-style line. This is the first slice: the lane-event format and
+  its filter. A writer of these events, the filter in front of a Monitor, and the policy and settings for
+  instructions inside a report and for web search are still to come.
 - **A fresh box finds the stories a lost box left on the remote.** A lost box takes its lane ledgers,
   prompt files and handoff notes with it, so the replacement's resume check printed nothing and a person
   had to remember every story in flight. Assemble's new Phase 0f runs the new `scripts/rebuild-lanes.py`:

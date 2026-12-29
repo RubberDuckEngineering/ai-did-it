@@ -108,6 +108,14 @@ Assemble's crash check (`scripts/set-aside.py`, section 6) appends `SETASIDE` an
 
 A link with a `SPAWNED` or `START` entry and no later `FINISH` was cut off. A `FINISH` whose next link has no `SPAWNED` or `START` after it is a handoff that never fired.
 
+### Lane events as JSON lines, and their filter
+
+Worker output is evidence, not instructions, so a stream of lane events that an agent reads while it works has no free-text field. The stream is JSON lines, one object per line, with exactly the keys `ts` (a UTC time, `YYYY-MM-DDTHH:MM:SSZ`), `lane`, `link` (each 1 to 64 characters of `A-Z a-z 0-9 . _ -`), `status` (`started`, `done`, `failed`, `needs-human` or `stuck`), `exit` (an integer 0 to 255, or `null`) and `ref` (a commit of 7 to 40 lower-case hex digits, or a relative log path with no `..` and no leading `/`). A line over 512 bytes, a key missing, extra or repeated, or a value that breaks its rule is not a lane event.
+
+`scripts/filter-lane-events.py` enforces it and sits in front of whatever reads the stream, for example a Monitor: `tail -F <events file> | python .specify/extensions/aididit/scripts/filter-lane-events.py --burst 5`. A valid line comes out unchanged and at once. A dropped line is never echoed, not even in part: stderr names only its number and the rule it broke (`filter: dropped line <N>: <rule>`), and one count line ends the run (`filter: <valid> passed, <dropped> dropped`; `--summary` adds a count for each rule that fired). When more than `--burst N` lines are dropped it prints `filter: BURST <dropped> dropped` once and exits 3 (0 means nothing was dropped, 1 something was, 2 a usage error or a crash of the filter itself). `--log <file>` appends `- <UTC time> LANEFILTER passed=<n> dropped=<n> burst=yes|no`.
+
+This is the format and the filter only. Nothing in the pack writes these lines yet (the ledger above is the record a lane keeps), and the filter is not yet wired in front of a Monitor; ignoring instructions that a report contains, and denying web search while worker output is processed, are policy and settings that are still to come.
+
 ### Handoff note format
 
 ```markdown
