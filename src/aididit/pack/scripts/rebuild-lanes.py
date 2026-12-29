@@ -79,7 +79,10 @@ def _load(name: str):
 aside = _load("set-aside")  # the ledger writer, the lane-id rule and the handoff reader this script shares
 point = _load("resume-point")  # the tasks.md reader
 safe_field = aside.safe_field
-neutralise = _load("push-branch").neutralise  # what is PRINTED from a remote's text; git gets the real name
+_push_branch = _load("push-branch")
+neutralise = _push_branch.neutralise  # what is PRINTED from a remote's text; git gets the real name
+split_lines = _push_branch.split_lines  # a line ends at a line feed (or CRLF) and nowhere else
+read_exact = _push_branch.read_exact
 
 TASKS_PATH = re.compile(r"^specs/[^/]+/tasks\.md$")
 LEDGER_BRANCH = re.compile(r"\bbranch=(\S+)")
@@ -103,14 +106,25 @@ def lane_id(ref: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", ref.lower())).strip("-")
 
 
-def _git(run, repo: Path, *args: str, timeout: float = GIT_TIMEOUT):
+def _git_env() -> dict[str, str]:
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+
+
+def _git(run, repo: Path, *args: str, timeout: float = GIT_TIMEOUT, exact: bool = False):
+    """Run git. `exact` reads the output as bytes and decodes it here: a text-mode read turns a lone CR into a
+    line feed, and a file of a remote branch must be read as it was committed."""
+    if exact:
+        done = run(["git", *args], cwd=repo, capture_output=True, env=_git_env(), timeout=timeout)
+        return subprocess.CompletedProcess(
+            done.args, done.returncode, done.stdout.decode("utf-8", errors="replace"), done.stderr
+        )
     return run(
         ["git", *args],
         cwd=repo,
         capture_output=True,
         encoding="utf-8",
         errors="replace",
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"},
+        env=_git_env(),
         timeout=timeout,
     )
 
@@ -120,7 +134,7 @@ def read_items(path: Path | None) -> list[tuple[str, str]]:
     if path is None or not path.is_file():
         return []
     items = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in split_lines(read_exact(path)):
         ref, _, column = line.partition("\t")
         if ref.strip():
             items.append((ref.strip(), column.strip()))
@@ -167,11 +181,11 @@ def known_lanes(lanes_dir: Path) -> dict[str, str]:
     for folder in sorted(lanes_dir.glob("*/")) if lanes_dir.is_dir() else []:
         handoff, ledger = folder / "handoff.md", folder / "ledger.md"
         if handoff.is_file():
-            found = aside.BRANCH_LINE.search(handoff.read_text(encoding="utf-8"))
+            found = aside.BRANCH_LINE.search(read_exact(handoff))
             if found:
                 known.setdefault(found.group(1), folder.name)
         if ledger.is_file():
-            for name in LEDGER_BRANCH.findall(ledger.read_text(encoding="utf-8")):
+            for name in LEDGER_BRANCH.findall(read_exact(ledger)):
                 known.setdefault(name, folder.name)
     return known
 
@@ -196,7 +210,7 @@ def _tasks_file(run, repo: Path, remote: str, default: str, branch: str) -> list
         "--",
         "specs",
     ).stdout
-    return [path for path in out.splitlines() if TASKS_PATH.match(path)]
+    return [path for path in split_lines(out) if TASKS_PATH.match(path)]
 
 
 def _blocking(prs: list[dict]) -> dict | None:
@@ -273,7 +287,7 @@ def _classify(run, args, branch: str, ctx: dict) -> tuple[str, dict]:
     ref, column = item
     if column.lower() == "done":
         return "UNPLACED", {"reason": "item-done"}
-    text = _git(run, args.repo, "show", f"{args.remote}/{branch}:{files[0]}").stdout
+    text = _git(run, args.repo, "show", f"{args.remote}/{branch}:{files[0]}", exact=True).stdout
     if not point.parse(text):
         return "UNPLACED", {"reason": "no-task-lines"}
     kind, task, done, total = point.next_task(text)

@@ -24,9 +24,11 @@ TASK = re.compile(r"^- \[([ xX])\] (T\d+)\b")
 
 
 def parse(text: str) -> list[tuple[str, bool]]:
-    """The tasks in file order as (id, done)."""
+    """The tasks in file order as (id, done). A line ends at a line feed (a CRLF loses its CR) and nowhere
+    else: tasks.md is what a fresh machine resumes from, so a task line that holds another line break, which
+    a viewer may draw as a new line, stays one line and cannot forge a box after it."""
     tasks = []
-    for line in text.splitlines():
+    for line in (part.removesuffix("\r") for part in text.split("\n")):
         match = TASK.match(line)
         if match:
             tasks.append((match.group(2), match.group(1) != " "))
@@ -48,7 +50,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.tasks.is_file():
         print(f"resume-point: no such file: {args.tasks}", file=sys.stderr)
         return 2
-    text = args.tasks.read_text(encoding="utf-8")
+    text = args.tasks.read_bytes().decode(
+        "utf-8"
+    )  # as written: read_text would turn a lone CR into a line feed
     if not parse(text):
         print(f"resume-point: no task lines in {args.tasks}", file=sys.stderr)
         return 2

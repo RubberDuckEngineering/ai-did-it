@@ -88,7 +88,7 @@ Never share a folder between lanes. Some agents grant a session access to the fo
 
 ### Entry lines
 
-A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no spaces, and free text may follow them. Assemble's resume check (`scripts/resume-scan.py`) reads these five kinds and ignores every other line.
+A ledger entry is one line: `- <UTC time> <KIND> key=value ...`. Fields hold no spaces, and free text may follow them. A line ends at a line feed (or CRLF) and nowhere else: a free-text line that holds another line break (U+2028, U+2029, U+0085, a lone CR, a vertical tab, a form feed or U+001C to U+001E) is still one line, and cannot start an entry. The same holds for `tasks.md` and the items file; the push config goes further, and a config with any line break but LF or CRLF is malformed and halts the push. Assemble's resume check (`scripts/resume-scan.py`) reads these five kinds and ignores every other line.
 
 | Kind | Written by | Fields |
 |---|---|---|

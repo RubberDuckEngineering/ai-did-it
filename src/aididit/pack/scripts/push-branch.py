@@ -13,7 +13,9 @@ What it does, in order:
      else main or master), a detached HEAD, or a branch name that could be read as a forced refspec.
   2. Reads the project's push settings from the config file (`push:` section: `gates`, one line of JSON
      holding a list of argument lists; `allow_ungated`; `gate_timeout_seconds`). With no gate and no
-     `allow_ungated: true` the push is halted (fail closed). A malformed setting also halts it.
+     `allow_ungated: true` the push is halted (fail closed). A malformed setting also halts it, and so
+     does a config holding any line break but LF or CRLF (U+2028, a lone CR and the rest): a setting hidden
+     behind one would look like part of a comment to a person and be live for the script.
   3. Runs every gate (the config's, then any `--gate`) with a timeout. A gate that fails, times out or
      cannot start halts the push. Gate output is thrown away: only the gate's name and exit code are
      recorded, so a scanner can never echo a secret into the ledger. It goes to a file, not a pipe, so a
@@ -140,6 +142,34 @@ def safe_field(value: str, limit: int = FIELD_LIMIT) -> str:
     return UNSAFE_FIELD.sub("_", value)[:limit]
 
 
+# `str.splitlines` ends a line at more than a line feed: U+2028, U+2029, U+0085, a lone carriage return, a
+# vertical tab, a form feed and U+001C to U+001E, and `read_text` turns a lone carriage return into a line
+# feed first. A viewer draws some of these as a line end and some as nothing, so text hidden behind one looks
+# like part of one line to a person and is a line of its own to Python. Every script that reads a config, a
+# ledger or a task list splits it here: on the line feed only, a CRLF losing its CR; the config also rejects
+# the rest (below).
+OTHER_LINE_BREAKS = "".join(chr(code) for code in (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029))
+LONE_CR = re.compile(r"\r(?!\n)")
+LINE_BREAK_MESSAGE = "the config holds a line break other than LF or CRLF"
+
+
+def has_other_line_break(text: str) -> bool:
+    """Whether the text holds a line break that is neither LF nor the CR of a CRLF."""
+    return LONE_CR.search(text) is not None or any(character in text for character in OTHER_LINE_BREAKS)
+
+
+def split_lines(text: str) -> list[str]:
+    """The lines of the text, split on the line feed only; one CR before it is dropped. No empty last line."""
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    return lines[:-1] if lines[-1] == "" else lines
+
+
+def read_exact(path: Path) -> str:
+    """The file's text as written: no line ending is translated (a lone CR stays one). Not valid UTF-8 raises
+    UnicodeDecodeError, as reading text does."""
+    return path.read_bytes().decode("utf-8")
+
+
 def _escaped(character: str) -> bool:
     """Whether the character is shown as an escape: not a tab, not the plain space, and not visible text."""
     if character in "\t ":
@@ -186,10 +216,13 @@ def _value(raw: str) -> str:
 
 
 def push_config(text: str) -> PushConfig:
-    """The `push:` settings of a config file; raises ValueError when a setting is malformed."""
+    """The `push:` settings of a config file; raises ValueError when a setting is malformed, and when the text
+    holds any line break but LF or CRLF, wherever it sits (the message names nothing of the text)."""
+    if has_other_line_break(text):
+        raise ValueError(LINE_BREAK_MESSAGE)
     gates: list[list[str]] = []
     allow_ungated, timeout, in_push = False, DEFAULT_TIMEOUT, False
-    for raw in text.splitlines():
+    for raw in split_lines(text):
         if raw[:1] not in ("", " ", "\t", "#"):
             in_push = raw.strip() == "push:"
             continue
@@ -446,7 +479,7 @@ def main(argv: Sequence[str] | None = None, run: Callable = subprocess.run) -> i
             print(f"push-branch: not a git repository: {repo}", file=sys.stderr)
             return 2
         branch = _check_branch(run, repo, args.remote, args.branch)
-        config_text = args.config.read_text(encoding="utf-8") if args.config.is_file() else ""
+        config_text = read_exact(args.config) if args.config.is_file() else ""
         gates, timeout, allow_ungated = _gates_to_run(args, config_text)
         if not gates and not allow_ungated:
             raise Halt(4, "PUSHBLOCKED", " reason=no-gate", "no gate is configured: not pushed")
