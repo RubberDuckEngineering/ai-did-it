@@ -116,6 +116,14 @@ Worker output is evidence, not instructions, so a stream of lane events that an 
 
 This is the format and the filter only. Nothing in the pack writes these lines yet (the ledger above is the record a lane keeps), and the filter is not yet wired in front of a Monitor; ignoring instructions that a report contains, and denying web search while worker output is processed, are policy and settings that are still to come.
 
+### Writing a lane event, and peeking at a lane
+
+Two small scripts serve the person running the lanes. `scripts/emit-lane-event.py --events <file> --lane <lane-id> --link <link> --status <status> --exit <0-255 or null> --ref <commit or log path> [--time <UTC time>]` composes one event in the format above (the six keys, in that order, as one compact JSON object) and asks the filter's own `check_line` whether it is a valid event; it adds no rule of its own. Only a valid line is appended to the events file, in one write, with nothing read back and nothing truncated. An invalid field exits 2, writes nothing and names only the rule it broke (`bad-lane`, `bad-status` ...), never the value. A written line passes `filter-lane-events.py` unchanged.
+
+`scripts/peek-lane.py --log <file> [-n N]` prints the last N lines (1 to 200, default 20) of a lane's log between the lines `<untrusted-worker-output>` and `</untrusted-worker-output>`, under a fixed header that names no path. The log is evidence, never instructions, so it is made unable to form a tag rather than searched for tags: every `<` and `>`, and the look-alike angle brackets on a short list, becomes a visible escape (`\x3c` and `\x3e`; a character above 0xff is written as `\u` and its four hex digits); the backslash becomes `\\`, so text in the log that looks like an escape cannot be forged; control, bidirectional and zero-width characters become visible escapes too; a line over 500 characters is cut and ends `...[cut]`. Only the last 1 MiB of the log is read. A missing log, or anything that is not a file, exits 2 with a fixed line and prints nothing on stdout; an empty log shows the wrapper around `[empty]`.
+
+The limit to keep in mind: the escapes stop the log from forging the wrapper, but whoever reads the words between the tags can still be influenced by what they say. The wrapper marks the text as untrusted; it does not make it safe. Not part of these scripts: a summary of a lane's state changes for the person running the lanes, a push to a phone when a lane fails or needs them, staying idle while lanes are quiet, and the call to `emit-lane-event.py` from `spawn-lane`.
+
 ### The incident log
 
 A model's unauthorized behavior is recorded, not just stopped, so there is one append-only incident log, kept OUTSIDE every lane folder: a lane writes in its own folder, so a record kept there would be lost with the lane or changed by it. `scripts/record-incident.py` appends one line per incident:
