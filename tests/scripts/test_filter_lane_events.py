@@ -221,6 +221,41 @@ DROPS = [
 ]
 
 
+def _digits(text: str, zero: int) -> str:
+    """`text` with each ASCII digit moved to the digit block that starts at code point `zero`."""
+    return "".join(chr(zero + int(character)) if character.isdecimal() else character for character in text)
+
+
+def _non_ascii_digit_rows() -> list[tuple[bytes, str]]:
+    """Time stamps whose digits are not ASCII: `\\d` and strptime accept them, a fixed format does not."""
+    arabic_indic, fullwidth = 0x0660, 0xFF10
+    rows = []
+    for zero in (arabic_indic, fullwidth):
+        stamps = [
+            _digits("2026", zero) + "-12-29T20:00:00Z",  # the year only
+            "2026-" + _digits("12", zero) + "-29T20:00:00Z",  # the month only
+            "2026-12-" + _digits("29", zero) + "T20:00:00Z",  # the day only
+            "2026-12-29T" + _digits("20", zero) + ":00:00Z",  # the hour only
+            "2026-12-29T20:" + _digits("05", zero) + ":00Z",  # the minute only
+            "2026-12-29T20:00:" + _digits("07", zero) + "Z",  # the second only
+            _digits("2026-12-29T20:00:00Z", zero),  # every digit
+        ]
+        for stamp in stamps:
+            rows.append((_raw(ts=f'"{stamp}"'), "bad-ts"))  # raw UTF-8 bytes on the wire
+            rows.append((line(ts=stamp), "bad-ts"))  # the same text as a JSON escape
+    return rows
+
+
+DROPS += _non_ascii_digit_rows()
+
+
+def test_the_non_ascii_digit_rows_are_raw_utf8_and_escaped_in_turn():
+    rows = _non_ascii_digit_rows()
+
+    assert all(not data.isascii() for data, _ in rows[0::2])
+    assert all(data.isascii() for data, _ in rows[1::2])
+
+
 @pytest.mark.parametrize(
     ("data", "rule"), DROPS, ids=[f"{rule}-{index}" for index, (_, rule) in enumerate(DROPS)]
 )
