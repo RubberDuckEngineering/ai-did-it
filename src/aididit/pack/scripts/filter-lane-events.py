@@ -81,7 +81,8 @@ RULES = (
 )
 KEYS = frozenset({"ts", "lane", "link", "status", "exit", "ref"})
 STATUSES = ("started", "done", "failed", "needs-human", "stuck")
-TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+# [0-9], not \d: in a str pattern \d matches every Unicode digit, and strptime accepts those too.
+TS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
