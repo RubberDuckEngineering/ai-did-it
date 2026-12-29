@@ -709,6 +709,12 @@ def test_an_unexpected_key_in_an_evidence_entry_is_shown_escaped_on_one_line(roo
     assert_one_error(check_raw(root, handoff, capsys), f"evidence[0].{shown}: unexpected field")
 
 
+def test_a_key_of_more_than_500_characters_is_cut_and_marked(root, capsys):
+    result = check_raw(root, verdict(**{"k" * 600: 1}), capsys)
+
+    assert_one_error(result, "k" * 500 + "...[cut]: unexpected field")
+
+
 def test_each_error_is_one_line_however_many_keys_hide_a_newline(root, capsys):
     handoff = verdict(member=None, confidence="certain", **{"a\nb": 1, "c\nd": 2})
 
