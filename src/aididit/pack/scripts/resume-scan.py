@@ -18,6 +18,9 @@ One line per lane that needs attention, in lane-id order:
     AWAIT-MERGE <lane> deliver                     Deliver is done and the merge check is the human's
     UNREADABLE <lane> ledger.md reason=not-utf-8   the ledger is not valid UTF-8: reported, left alone
 
+A lane is named by its folder, and anyone with the box can make a folder: the name is shown escaped (a
+character that hides, forges a line or passes for a tag prints as `\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`).
+
 An unreadable ledger is REPORTED, not read with replacement characters and not guessed at: the lane is
 named (never the bytes), nothing is started or asked for it, and every other lane is scanned as usual. It is
 a line for a person, like HELD, so it never makes the exit code 1 on its own.
@@ -42,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import importlib.util
 import os
 import re
 import subprocess
@@ -50,6 +54,17 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
+
+
+def _load(name: str):
+    path = Path(__file__).with_name(f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"aididit.pack.scripts.{name.replace('-', '_')}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+neutralise = _load("push-branch").neutralise  # a lane folder's name is shown escaped, never as it came
 
 CHAIN = ("ideate", "draft", "iterate", "deliver", "investigate", "tidy")
 KINDS = ("START", "FINISH", "SPAWNED", "ASKED", "REBUILT")
@@ -231,7 +246,7 @@ def scan(
         try:
             entries = parse(ledger.read_text(encoding="utf-8"))
         except UnicodeDecodeError:
-            lines.append(f"{UNREADABLE} {lane.name} {ledger.name} reason=not-utf-8")
+            lines.append(f"{UNREADABLE} {neutralise(lane.name)} {ledger.name} reason=not-utf-8")
             continue
         action = decide(entries, (lane / "ideate.prompt.md").exists(), is_alive)
         if action is None:
@@ -241,7 +256,7 @@ def scan(
         if size is not None and kind in ("RESUME", "NEXT"):
             started += 1
             batch = f" batch={(started - 1) // size + 1}"
-        lines.append(f"{kind} {lane.name} {link}{extra}{batch}")
+        lines.append(f"{kind} {neutralise(lane.name)} {link}{extra}{batch}")
     return lines
 
 

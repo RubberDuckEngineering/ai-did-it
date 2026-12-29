@@ -251,7 +251,9 @@ scan needs: a `REBUILT` ledger entry that says which branch, which commit and wh
 `FINISH` it could not know, and a minimal handoff note. The scan then starts Iterate on the branch, which
 reads the boxes and carries on at the first unfinished task. The script is read-only on the remote (a fetch
 updates only this clone's own remote-tracking refs), never runs `gh`, and writes only under
-`.specify/aididit/lanes/`.
+`.specify/aididit/lanes/`. A branch name is the remote's, and anyone who can push can choose it, so the
+list shows it escaped (a character that hides, forges a line or passes for a tag prints as `\xNN`,
+`\uNNNN` or `\UNNNNNNNN`); git is still asked for the real name.
 
 Two things to know. A rebuilt lane has **no allowed paths** until you fill them in its `handoff.md`, so a later
 crash stops and asks (`no-areas`) rather than guessing. And with the markdown board the board file is lost
