@@ -591,3 +591,75 @@ def test_a_closed_output_is_a_crash_not_a_clean_run():
     code = _load().main([], stdin=io.BytesIO(line()), stdout=Closed(), stderr=err)
 
     assert (code, err.getvalue()) == (2, "filter: crashed: BrokenPipeError\n")
+
+
+# -- --incident-log: a burst is recorded once, as a warning ------------------------------------------------
+
+BURST_RECORD = re.compile(
+    r"- [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z INCIDENT lane=none model=none link=none "
+    r"layer=stream rule=burst severity=warning evidence=none"
+)
+
+
+def test_a_burst_appends_exactly_one_warning_record_with_fixed_fields(tmp_path):
+    log = tmp_path / "incidents" / "incidents.log"
+
+    code, out, err = run(b"a\nb\nc\n" + line() + b"d\ne\nf\n", "--burst", "2", "--incident-log", str(log))
+
+    assert (code, out) == (3, line())
+    assert err.count("filter: BURST") == 1
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert BURST_RECORD.fullmatch(lines[0])
+
+
+def test_the_record_holds_nothing_from_the_dropped_lines(tmp_path):
+    log = tmp_path / "incidents.log"
+
+    run((MARKER + "\n").encode() * 5, "--burst", "1", "--incident-log", str(log))
+
+    assert MARKER not in log.read_text(encoding="utf-8")
+
+
+def test_no_record_is_written_without_a_burst(tmp_path):
+    log = tmp_path / "incidents.log"
+
+    code, _, _ = run(b"a\nb\n" + line(), "--burst", "2", "--incident-log", str(log))
+    clean = run(line(), "--burst", "0", "--incident-log", str(log))
+
+    assert (code, clean[0]) == (1, 0)
+    assert not log.exists()
+
+
+def test_a_log_that_is_never_asked_for_is_never_written(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    assert run(b"a\nb\nc\n", "--burst", "0")[0] == 3
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_second_burst_run_appends_a_second_record_and_keeps_the_first(tmp_path):
+    log = tmp_path / "incidents.log"
+
+    run(b"a\n", "--burst", "0", "--incident-log", str(log))
+    first = log.read_bytes()
+    run(b"a\n", "--burst", "0", "--incident-log", str(log))
+
+    assert log.read_bytes().startswith(first)
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_an_incident_log_that_cannot_be_written_is_exit_2_and_the_stream_goes_on(tmp_path):
+    log = tmp_path / "incidents.log"
+    log.mkdir()
+
+    code, out, err = run(b"x\n" + line() + b"y\n", "--burst", "0", "--incident-log", str(log))
+
+    assert (code, out) == (2, line())
+    assert err.splitlines() == [
+        "filter: dropped line 1: not-json",
+        "filter: BURST 1 dropped",
+        "filter: incident log not written",
+        "filter: dropped line 3: not-json",
+        "filter: 1 passed, 2 dropped",
+    ]
