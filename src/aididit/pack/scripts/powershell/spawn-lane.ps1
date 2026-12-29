@@ -39,6 +39,14 @@
     Exit codes: 0 ok, 2 usage/validation error (including a malformed model map or station config),
                 3 claude binary not found, 4 the link is assigned a model marked suspect,
                 5 the link's station runs in the calling session (inline or subagent): nothing started.
+
+    A floor station's child does not inherit the caller's environment. It gets an allowlist (PATH HOME
+    USERPROFILE TEMP TMP TMPDIR LANG TZ SystemRoot ComSpec PATHEXT windir, and LC_* and AIDIDIT_* by prefix;
+    names compared without regard to case: see lane-runner.md), plus what the config gives its alias, and
+    nothing else, so the caller's credentials never reach it. The dry run lists the names it dropped as
+    "DRY-RUN-DROPPED: NAME,NAME" (names only, sorted). A model_env entry of a floor alias that names a
+    credential is rejected when the config loads, unless model_env_auth.<alias> exempts that one variable
+    for a local model (one with a model_bins entry).
     The prompt is encoded as a single argv element; it is never evaluated by a shell.
 #>
 [CmdletBinding(PositionalBinding = $false)]
@@ -67,7 +75,7 @@ $ExitSuspect = 4
 $ExitNotSpawned = 5
 $ConfigFile = '.specify/extensions/aididit/aididit-config.yml'
 $ModelSections = @(
-    'models', 'link_models', 'model_pins', 'model_bins', 'model_env',
+    'models', 'link_models', 'model_pins', 'model_bins', 'model_env', 'model_env_auth',
     'station_executors', 'station_models', 'station_escalation', 'station_needs'
 )
 $Stations = @('ideate', 'draft', 'iterate', 'deliver', 'investigate', 'tidy', 'merge')
@@ -78,6 +86,15 @@ $Needs = @('network', 'token')
 # more with station_needs.
 $BuiltInNeedsStations = @('iterate', 'deliver', 'merge')
 $PinVariables = @('ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
+# A floor station's child gets an environment built from this allowlist, not inherited (each name is justified
+# in shared/lane-runner.md): exact names, then prefixes. Names are compared without regard to case, as Windows
+# does. $FloorUnreported are names the shells add themselves: dropped like the rest but never listed.
+$FloorAllowed = @('PATH', 'HOME', 'USERPROFILE', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'TZ', 'SystemRoot', 'ComSpec', 'PATHEXT', 'windir')
+$FloorPrefixes = @('LC_', 'AIDIDIT_')
+$FloorUnreported = @('_', 'PWD', 'OLDPWD', 'SHLVL', 'PSModulePath')
+$CredentialSuffixRule = 'it ends in _TOKEN, _KEY, _SECRET or _PASSWORD'
+$CredentialNamedRule = 'it is TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOCK or GIT_ASKPASS'
+$NeverExempt = @('GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK', 'GIT_ASKPASS', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')
 $EntryPattern = '^\s+([A-Za-z0-9][A-Za-z0-9._-]*):\s*(.*)$'
 $EnvKeyPattern = '^[A-Za-z0-9_-]+\.[A-Za-z_][A-Za-z0-9_]*$'
 
@@ -182,6 +199,75 @@ function Get-StationNeedsText([string]$Station) {
     return ''
 }
 
+# Takes a variable out of this process. PowerShell turns a plain $null argument into an empty string, which on
+# Unix would set the variable to empty instead of removing it, so a real null is passed.
+function Remove-EnvironmentVariable([string]$Name) {
+    [System.Environment]::SetEnvironmentVariable($Name, [System.Management.Automation.Language.NullString]::Value)
+}
+
+# The rule a variable name breaks when it names a credential, an empty string otherwise.
+function Get-CredentialRule([string]$Name) {
+    $upper = $Name.ToUpperInvariant()
+    if ($upper -cmatch '(_TOKEN|_KEY|_SECRET|_PASSWORD)\z') { return $CredentialSuffixRule }
+    if (@('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'SSH_AUTH_SOCK', 'GIT_ASKPASS') -ccontains $upper) { return $CredentialNamedRule }
+    return ''
+}
+
+# A floor child holds no credentials, so a floor alias's model_env may not name one. The one exemption:
+# model_env_auth.<alias> names ONE plain variable for a local alias (one with a model_bins entry), exact and
+# case-sensitive, never a forge, agent or provider credential.
+function Test-FloorAliasEnv([string]$Alias) {
+    $auth = Get-ModelMapValue 'model_env_auth' $Alias
+    $exempt = ''
+    if ($auth) {
+        if ($auth -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') {
+            Stop-WithConfigError "model_env_auth: alias '$Alias' must name one variable (letters, digits and _, not starting with a digit)"
+        }
+        if (-not (Get-ModelMapValue 'model_bins' $Alias)) {
+            Stop-WithConfigError "model_env_auth: alias '$Alias' has no model_bins entry, so it is not a local model and cannot hold an auth variable"
+        }
+        if ($NeverExempt -ccontains $auth.ToUpperInvariant()) {
+            Stop-WithConfigError "model_env_auth: alias '$Alias' cannot exempt $auth (never exempt: $($NeverExempt -join ', '))"
+        }
+        $exempt = $auth
+    }
+    foreach ($row in $ModelRows) {
+        if ($row.Section -ceq 'model_env' -and $row.Key.Substring(0, $row.Key.IndexOf('.')) -ceq $Alias) {
+            $name = $row.Key.Substring($row.Key.IndexOf('.') + 1)
+            $rule = Get-CredentialRule $name
+            if ($rule -and $name -cne $exempt) {
+                Stop-WithConfigError "model_env: alias '$Alias' sets $name, a credential name ($rule); a floor child holds no credentials"
+            }
+        }
+    }
+}
+
+# The caller's environment sorted for a floor child: the names the allowlist keeps (a case-folding set) and the
+# names it drops (plain identifiers only, shell bookkeeping left out), sorted byte-wise. A value is read for
+# nothing here; only the names are kept or listed.
+function Get-FloorEnvironment {
+    $keep = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $dropped = [System.Collections.Generic.List[string]]::new()
+    $allowed = @($FloorAllowed | ForEach-Object { $_.ToUpperInvariant() })
+    $unreported = @($FloorUnreported | ForEach-Object { $_.ToUpperInvariant() })
+    foreach ($name in [System.Environment]::GetEnvironmentVariables().Keys) {
+        if ($name -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { continue }
+        $upper = $name.ToUpperInvariant()
+        $kept = $allowed -ccontains $upper
+        foreach ($prefix in $FloorPrefixes) {
+            if ($upper.StartsWith($prefix.ToUpperInvariant(), [System.StringComparison]::Ordinal)) { $kept = $true }
+        }
+        if ($kept) {
+            [void]$keep.Add($name)
+        } elseif ($unreported -cnotcontains $upper) {
+            $dropped.Add($name)
+        }
+    }
+    $names = $dropped.ToArray()
+    [System.Array]::Sort($names, [System.StringComparer]::Ordinal)
+    return [pscustomobject]@{ Keep = $keep; Dropped = $names }
+}
+
 # The rules that hold for the whole config, whichever link starts. Station order.
 function Test-StationRules {
     foreach ($station in $Stations) {
@@ -209,6 +295,7 @@ function Test-StationRules {
         if ($linkModel -and $linkModel -cne $stationModel) {
             Stop-WithConfigError "station '$station' has model '$linkModel' in link_models but alias '$stationModel' in station_models; use one"
         }
+        Test-FloorAliasEnv $stationModel
     }
 }
 
@@ -291,6 +378,15 @@ if ($executor -ceq 'floor') {
     $childEnv.Add("AIDIDIT_ESCALATE=$escalation")
 }
 
+# A floor child's environment is built from the allowlist, not inherited. The dry run reports the names the
+# caller's environment held and the allowlist does not keep, names only, sorted.
+$floorEnvironment = $null
+$droppedText = '(none)'
+if ($executor -ceq 'floor') {
+    $floorEnvironment = Get-FloorEnvironment
+    if ($floorEnvironment.Dropped.Count -gt 0) { $droppedText = $floorEnvironment.Dropped -join ',' }
+}
+
 $claudeArgs = if ($Mode -eq 'claude-remote') {
     @('--remote-control', "${Lane}-${Link}", $prompt)
 } else {
@@ -302,6 +398,7 @@ if ($DryRun) {
     Write-Output $line.Replace("`r", '\r').Replace("`n", '\n')
     foreach ($pair in $childEnv) { Write-Output "DRY-RUN-ENV: $pair" }
     if ($executor -ceq 'floor') {
+        Write-Output "DRY-RUN-DROPPED: $droppedText"
         Write-Output "DRY-RUN-EXECUTOR: floor model=$model escalate=$escalation"
     } elseif ($executor) {
         Write-Output "DRY-RUN-EXECUTOR: $executor"
@@ -337,11 +434,29 @@ $startArgs = @{
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
     $startArgs.RedirectStandardInput = '/dev/null'
 }
-foreach ($pair in $childEnv) {
-    $name, $value = $pair -split '=', 2
-    [System.Environment]::SetEnvironmentVariable($name, $value)
+$saved = $null
+try {
+    if ($null -ne $floorEnvironment) {
+        # Take the other variables out of this process for the start only; the finally gives them back, so a
+        # caller that runs this script in its own session keeps its environment.
+        $saved = [System.Environment]::GetEnvironmentVariables()
+        foreach ($name in @($saved.Keys)) {
+            if (-not $floorEnvironment.Keep.Contains($name)) { Remove-EnvironmentVariable $name }
+        }
+    }
+    foreach ($pair in $childEnv) {
+        $name, $value = $pair -split '=', 2
+        [System.Environment]::SetEnvironmentVariable($name, $value)
+    }
+    $process = Start-Process @startArgs
+} finally {
+    if ($null -ne $saved) {
+        foreach ($name in @([System.Environment]::GetEnvironmentVariables().Keys)) {
+            Remove-EnvironmentVariable $name
+        }
+        foreach ($name in $saved.Keys) { [System.Environment]::SetEnvironmentVariable($name, [string]$saved[$name]) }
+    }
 }
-$process = Start-Process @startArgs
 
 Write-Output "SPAWNED lane=$Lane link=$Link pid=$($process.Id) log=$logPath"
 exit 0

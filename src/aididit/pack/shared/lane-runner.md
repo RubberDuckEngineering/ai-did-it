@@ -92,6 +92,31 @@ Order of choice: the link's own assignment, then the first non-suspect default, 
 
 A `floor` station's child gets `AIDIDIT_EXECUTOR=floor` and `AIDIDIT_ESCALATE=<rule>` in its environment, on top of the model's own pin, binary and variables; a dry run prints them as `DRY-RUN-ENV` lines and ends with `DRY-RUN-EXECUTOR: <executor> [model=<alias> escalate=<rule>]`. The load is rejected with exit 2 and the reason when: `merge` is given any executor but `inline` (merge cannot be delegated); a station that needs the network or the token is given `floor`; a value is not one of the lists above, a key is not a station, or a line is not `key: value`; a station has a model alias or an escalation rule without a `floor` executor, or `floor` without both; `link_models` and `station_models` name different models for one station; or the starting station's alias has no entry in the model map. A project with none of these sections starts every link exactly as before, with nothing added to the environment. This slice only carries the choice to the session it starts: a `floor` lane's model server and the handling of the escalation rule are not part of it. An `inline` or `subagent` station is still the calling session's link, so it does not break the rule above that a subagent is never a whole link under `claude` and `claude-remote`: the owner keeps the ledger, the handoff note and the log, and checks what a subagent returns before it uses it.
 
+**A floor child holds no credentials (optional, floor stations only).** The script does not hand a `floor` station's child the calling environment. The child gets an allowlist and nothing else, so a token or key the caller holds is never in it. The allowlist is the same in both scripts:
+
+| Name | Why the child gets it |
+|---|---|
+| `PATH` | to find the programs it runs (git, the model server) |
+| `HOME` | where tools look for their own config and caches on Unix |
+| `USERPROFILE` | the same on Windows |
+| `TEMP` | where Windows tools put temporary files |
+| `TMP` | the same on Windows (some tools read this one) |
+| `TMPDIR` | where Unix tools put temporary files |
+| `LANG` | the text encoding and language of what it prints |
+| `LC_*` | the same, per category (any name starting `LC_`) |
+| `TZ` | keeps timestamps in the zone the lane uses |
+| `SystemRoot` | Windows cannot start a process, or load its libraries, without it |
+| `ComSpec` | the command interpreter Windows tools shell out to |
+| `PATHEXT` | which extensions Windows tries when it resolves a program name |
+| `windir` | the older name of `SystemRoot`, which some tools still read |
+| `AIDIDIT_*` | the pack's own channel: `AIDIDIT_EXECUTOR`, `AIDIDIT_ESCALATE`, `AIDIDIT_CLAUDE_BIN` (any name starting `AIDIDIT_`) |
+
+On top of those the child gets what the config gives its alias (the pins, the binary, `model_env`) and `AIDIDIT_EXECUTOR` and `AIDIDIT_ESCALATE`; a value the config gives replaces the caller's. Left out on purpose: `TERM` and `SHELL` (a headless child needs no terminal), `USER`, `USERNAME` and `LOGNAME` (identity comes from git config, not the environment), `APPDATA` and `LOCALAPPDATA` (per-user config and credential stores) and everything else. bash compares names exactly; PowerShell compares them without regard to case, as Windows does. Only plain names (letters, digits and `_`, not starting with a digit) are considered; any other name is dropped without being listed. A dry run adds `DRY-RUN-DROPPED: <NAME>,<NAME>` before `DRY-RUN-EXECUTOR`: the names it dropped, sorted, never a value, or `(none)`; names the shells add themselves (`_`, `PWD`, `OLDPWD`, `SHLVL`, `PSModulePath`) are dropped too but not listed.
+
+A `model_env` entry of a floor alias whose name is a credential (ends in `_TOKEN`, `_KEY`, `_SECRET` or `_PASSWORD`, or is `TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `SSH_AUTH_SOCK` or `GIT_ASKPASS`, in any case) is rejected when the config loads, exit 2, naming the alias and the variable and never a value. One exemption: `model_env_auth.<alias>: <NAME>` names one variable for a local alias (one with a `model_bins` entry), exactly as written, and that alias's `model_env` may then set it; any other credential name of the alias is still refused. `GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `GIT_ASKPASS`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` can never be exempted, and a list, a wildcard or an alias without a `model_bins` entry is refused. The exemption's value is written in the config file, so that file must stay private. Links that are not floor stations are unchanged: they inherit the whole environment, as before.
+
+This is an allowlist for a child's environment, not a network seal and not an isolation of the child: a floor child can still read any file the operating system lets it read, and reach any network the machine has. Committing locally and handing off without a network, and the caller's own push, pull request and board update, are not part of it.
+
 **Output and exit codes** (both scripts):
 
 | Result | stdout | Exit |

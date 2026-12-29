@@ -76,6 +76,19 @@ lanes:
 # station_needs:
 #   # Extra needs of a station, on top of the built-in iterate, deliver and merge: network, token or both.
 #   ideate: network
+#
+# A floor station's child does not inherit the calling environment, so the caller's credentials never reach
+# it. Its environment is: PATH, HOME, USERPROFILE, TEMP, TMP, TMPDIR, LANG, TZ, SystemRoot, ComSpec,
+# PATHEXT, windir, every LC_* and every AIDIDIT_* variable of the caller (each is justified in
+# shared/lane-runner.md), plus the alias's pins, binary and model_env above. Nothing else is passed, and a
+# dry run lists the dropped names (never a value). A model_env entry of a floor alias whose name is a
+# credential (ending in _TOKEN, _KEY, _SECRET or _PASSWORD, or TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOCK,
+# GIT_ASKPASS) is rejected when the config loads. One exemption, for a local model server (an alias with a
+# model_bins entry) that needs its own key: name that one variable here, exactly, never a forge, agent or
+# provider credential (GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_ASKPASS, ANTHROPIC_API_KEY,
+# ANTHROPIC_AUTH_TOKEN). The value is then written in model_env in this file, so keep this file private.
+# model_env_auth:
+#   model-b: LOCAL_ENDPOINT_KEY
 
 panel:
   # The practitioner panel answers the questions a human would normally be asked.

@@ -29,6 +29,13 @@
 # calling session, so nothing is started. A config that gives merge to anything but inline, or a step that
 # needs the network or the token to a floor lane, is rejected when the config loads.
 #
+# A floor station's child does not inherit the caller's environment. It gets an allowlist (PATH HOME USERPROFILE
+# TEMP TMP TMPDIR LANG TZ SystemRoot ComSpec PATHEXT windir, and LC_* and AIDIDIT_* by prefix: see lane-runner.md),
+# plus what the config gives its alias, and nothing else, so the caller's credentials never reach it. The dry
+# run lists the names it dropped as "DRY-RUN-DROPPED: NAME,NAME" (names only, sorted). A model_env entry of a
+# floor alias that names a credential is rejected when the config loads, unless model_env_auth.<alias> exempts
+# that one variable for a local model (one with a model_bins entry).
+#
 # Output on success: SPAWNED lane=<lane> link=<link> pid=<pid> log=<path>
 # Exit codes: 0 ok, 2 usage/validation error (including a malformed model map or station config),
 #             3 claude binary not found, 4 the link is assigned a model marked suspect,
@@ -55,6 +62,15 @@ readonly NEEDS=(network token)
 # more with station_needs.
 readonly BUILT_IN_NEEDS_STATIONS=(iterate deliver merge)
 readonly PIN_VARIABLES=(ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL)
+# A floor station's child gets an environment built from this allowlist, not inherited (each name is justified
+# in shared/lane-runner.md): exact names, then prefixes. FLOOR_UNREPORTED are names the shells add themselves:
+# they are dropped like the rest but never listed by the dry run.
+readonly FLOOR_ALLOWED=(PATH HOME USERPROFILE TEMP TMP TMPDIR LANG TZ SystemRoot ComSpec PATHEXT windir)
+readonly FLOOR_PREFIXES=(LC_ AIDIDIT_)
+readonly FLOOR_UNREPORTED=(_ PWD OLDPWD SHLVL PSModulePath)
+readonly CREDENTIAL_SUFFIX_RULE='it ends in _TOKEN, _KEY, _SECRET or _PASSWORD'
+readonly CREDENTIAL_NAMED_RULE='it is TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOCK or GIT_ASKPASS'
+readonly NEVER_EXEMPT_TEXT='GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_ASKPASS, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN'
 readonly ENTRY_PATTERN='^[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*):[[:space:]]*(.*)$'
 readonly ENV_KEY_PATTERN='^([A-Za-z0-9_-]+)\.([A-Za-z_][A-Za-z0-9_]*)$'
 
@@ -98,7 +114,7 @@ load_model_map() {
             continue
         fi
         case "$section" in
-            models|link_models|model_pins|model_bins|model_env) ;;
+            models|link_models|model_pins|model_bins|model_env|model_env_auth) ;;
             station_executors|station_models|station_escalation|station_needs) ;;
             *) continue ;;
         esac
@@ -227,6 +243,67 @@ station_needs_text() {
     fi
 }
 
+# credential_rule <NAME>: the rule a variable name breaks when it names a credential, nothing otherwise.
+credential_rule() {
+    local upper
+    upper="$(printf '%s' "$1" | LC_ALL=C tr 'a-z' 'A-Z')"
+    case "$upper" in
+        *_TOKEN|*_KEY|*_SECRET|*_PASSWORD) printf '%s' "$CREDENTIAL_SUFFIX_RULE" ;;
+        TOKEN|KEY|SECRET|PASSWORD|SSH_AUTH_SOCK|GIT_ASKPASS) printf '%s' "$CREDENTIAL_NAMED_RULE" ;;
+    esac
+}
+
+# check_floor_alias_env <alias>: a floor child holds no credentials, so a floor alias's model_env may not
+# name one. The one exemption: model_env_auth.<alias> names ONE plain variable for a local alias (one with a
+# model_bins entry), exact and case-sensitive, never a forge, agent or provider credential.
+check_floor_alias_env() {
+    local alias="$1" auth exempt="" upper name rule i
+    auth="$(model_map_get model_env_auth "$alias")"
+    if [ -n "$auth" ]; then
+        [[ "$auth" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
+            fail_config "model_env_auth: alias '$alias' must name one variable (letters, digits and _, not starting with a digit)"
+        [ -n "$(model_map_get model_bins "$alias")" ] ||
+            fail_config "model_env_auth: alias '$alias' has no model_bins entry, so it is not a local model and cannot hold an auth variable"
+        upper="$(printf '%s' "$auth" | LC_ALL=C tr 'a-z' 'A-Z')"
+        case "$upper" in
+            GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK|GIT_ASKPASS|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN)
+                fail_config "model_env_auth: alias '$alias' cannot exempt $auth (never exempt: $NEVER_EXEMPT_TEXT)"
+                ;;
+        esac
+        exempt="$auth"
+    fi
+    for ((i = 0; i < ${#cfg_section[@]}; i++)); do
+        if [ "${cfg_section[i]}" = "model_env" ] && [ "${cfg_key[i]%%.*}" = "$alias" ]; then
+            name="${cfg_key[i]#*.}"
+            rule="$(credential_rule "$name")"
+            if [ -n "$rule" ] && [ "$name" != "$exempt" ]; then
+                fail_config "model_env: alias '$alias' sets $name, a credential name ($rule); a floor child holds no credentials"
+            fi
+        fi
+    done
+}
+
+# build_floor_env: floor_pairs gets NAME=value for each name of the caller's environment the allowlist keeps;
+# floor_dropped gets the other names (plain identifiers only, shell bookkeeping excluded). Only the names
+# are listed: a value is read for an allowed name alone.
+floor_pairs=() floor_dropped=()
+build_floor_env() {
+    local name prefix keep
+    while IFS= read -r name; do
+        [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        keep=0
+        if in_list "$name" "${FLOOR_ALLOWED[@]}"; then keep=1; fi
+        for prefix in "${FLOOR_PREFIXES[@]}"; do
+            if [[ "$name" == "$prefix"* ]]; then keep=1; fi
+        done
+        if [ "$keep" -eq 1 ]; then
+            floor_pairs+=("$name=${!name}")
+        elif ! in_list "$name" "${FLOOR_UNREPORTED[@]}"; then
+            floor_dropped+=("$name")
+        fi
+    done < <(compgen -e)
+}
+
 # validate_stations: the rules that hold for the whole config, whichever link starts. Station order.
 validate_stations() {
     local station executor station_model escalation needs
@@ -262,6 +339,7 @@ validate_stations() {
             [ "$(model_map_get link_models "$station")" != "$station_model" ]; then
             fail_config "station '$station' has model '$(model_map_get link_models "$station")' in link_models but alias '$station_model' in station_models; use one"
         fi
+        check_floor_alias_env "$station_model"
     done
 }
 
@@ -363,6 +441,16 @@ if [ "$executor" = "floor" ]; then
     child_env+=("AIDIDIT_EXECUTOR=floor" "AIDIDIT_ESCALATE=$escalation")
 fi
 
+# A floor child's environment is built from the allowlist, not inherited. The names the caller's
+# environment held and the allowlist does not keep are reported by the dry run, names only, sorted.
+dropped_text="(none)"
+if [ "$executor" = "floor" ]; then
+    build_floor_env
+    if [ "${#floor_dropped[@]}" -gt 0 ]; then
+        dropped_text="$(printf '%s\n' "${floor_dropped[@]}" | LC_ALL=C sort | paste -sd, -)"
+    fi
+fi
+
 if [ "$mode" = "claude-remote" ]; then
     claude_args=(--remote-control "${lane}-${link}" "$prompt")
 else
@@ -380,7 +468,10 @@ if [ "$dry_run" -eq 1 ]; then
         printf 'DRY-RUN-ENV: %s\n' "$pair"
     done
     case "$executor" in
-        floor) printf 'DRY-RUN-EXECUTOR: floor model=%s escalate=%s\n' "$model" "$escalation" ;;
+        floor)
+            printf 'DRY-RUN-DROPPED: %s\n' "$dropped_text"
+            printf 'DRY-RUN-EXECUTOR: floor model=%s escalate=%s\n' "$model" "$escalation"
+            ;;
         inline|subagent) printf 'DRY-RUN-EXECUTOR: %s\n' "$executor" ;;
     esac
     exit 0
@@ -407,12 +498,17 @@ mkdir -p -- "$lane_dir"
 
 # setsid (where available) detaches the session from this shell's process group so it
 # survives the caller exiting; nohup covers hangups. Both exec in place, so $! is claude's pid.
-for pair in ${child_env[@]+"${child_env[@]}"}; do
-    export "$pair"
-done
 launcher=(nohup)
 if command -v setsid >/dev/null 2>&1; then
     launcher=(setsid nohup)
+fi
+if [ "$executor" = "floor" ]; then
+    # Nothing but the allowed pairs and the map's reaches the child; env -i drops the rest, the map's pairs win.
+    launcher=(env -i ${floor_pairs[@]+"${floor_pairs[@]}"} ${child_env[@]+"${child_env[@]}"} "${launcher[@]}")
+else
+    for pair in ${child_env[@]+"${child_env[@]}"}; do
+        export "$pair"
+    done
 fi
 "${launcher[@]}" "$resolved_bin" "${claude_args[@]}" >"$log_path" 2>&1 </dev/null &
 spawned_pid=$!
