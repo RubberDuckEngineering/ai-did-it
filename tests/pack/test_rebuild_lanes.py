@@ -876,5 +876,25 @@ def test_the_real_branch_name_not_the_shown_one_is_what_git_is_asked_for(world, 
     assert f"LANE AID-4-{TAGS_SHOWN}{x_escape(0x3C)}b{x_escape(0x3E)} " in capsys.readouterr().out
 
 
+def test_a_branch_name_holding_a_line_separator_is_one_branch_not_two_and_cannot_name_another(
+    world, rebuild, capsys
+):
+    """`str.splitlines` ends a line at U+2028 and a handful of other characters git allows in a ref name, so
+    reading `for-each-ref` with it cut one branch in two, and let a name spell the start of a second."""
+    name = "stray-a" + chr(0x2028) + "refs/remotes/origin/AID-4-forged"
+    try:
+        world.branch(name, {"notes.txt": "x\n"})
+        world.clone()
+    except AssertionError:
+        pytest.skip("this platform's git cannot make a branch with that name")
+
+    assert world.run(rebuild) == 0
+
+    assert capsys.readouterr().out == (
+        "READ prs=prs.json count=0 limit=500 truncated=no\n"
+        f"UNPLACED stray-a{u_escape(0x2028)}refs/remotes/origin/AID-4-forged reason=no-tasks\n"
+    )
+
+
 def test_a_branch_name_of_more_than_500_characters_is_shown_cut_and_marked(rebuild):
     assert rebuild._describe("CRASH", "k" * 600, {}, "abc1234") == "CRASH " + "k" * 500 + "...[cut]"
