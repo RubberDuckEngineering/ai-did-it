@@ -104,9 +104,15 @@ a model:
   once runs of whitespace are collapsed, so a different case or a curly quote for a straight one fails
   (`verify-quote.py` is looser on purpose, because it reads web pages).
 
-The errors come out one per line as `<field path>: <reason>`, in a fixed order. The exit code is `0` for a
-valid handoff, `1` for an invalid one, and `2` for a usage problem. Every check also prints one log line,
-and appends it to `--log` when that is given, naming the contract and its version:
+The errors come out one per line as `<field path>: <reason>`, in a fixed order. A handoff is a worker's
+text, so a key, a value, a path or a test name is never echoed as written: every character that hides
+(a control or format character, a private-use or unassigned one, a line separator, any space but the
+plain one, a variation selector), that looks like an angle bracket, or is `<`, `>` or a backslash is shown
+as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. A key with a newline, a bidi override or hidden tag characters
+cannot forge a second line or smuggle text to the reader. Escaping covers what the validator prints; the
+evidence checks are unchanged. The exit code is `0` for a valid handoff, `1` for an invalid one, and `2`
+for a usage problem. Every check also prints one log line, and appends it to `--log` when that is given,
+naming the contract and its version (never anything the handoff said):
 
 ```text
 - 2026-12-29T14:44Z HANDOFFCHECK contract=panel-verdict version=1 result=failed errors=2
