@@ -50,6 +50,29 @@ lanes:
 #   # Extra environment for this model's links only, as <model>.<NAME>, passed through as given.
 #   model-b.LOCAL_ENDPOINT_ALIAS: local-alias-a
 
+# Per-station executor (optional; read by the same two scripts at the start of every link). A station is a
+# lane link (ideate, draft, iterate, deliver, investigate, tidy) or merge. Flat `<station>: value` lines;
+# with none of these sections a link runs exactly as before. The names below are placeholders.
+#
+# station_executors:
+#   # inline or subagent: the calling session runs the step (spawn-lane starts nothing and exits 5).
+#   # floor: the step runs as its own session on the alias in station_models. merge can only be inline,
+#   # and a step that needs the network or the token (iterate, deliver, merge, and each station named in
+#   # station_needs) cannot be floor: the config is rejected when it loads, with the reason.
+#   draft: floor
+# station_models:
+#   # A floor station's alias: a model name with an entry in model_pins, model_bins or model_env above.
+#   # Change what is behind the alias there and the next link start uses it; this file does not change.
+#   draft: model-b
+# station_escalation:
+#   # What a floor station does when its step fails or is unsure (required for floor): inline (the session
+#   # that started the lane takes the step over), subagent (a subagent of that session does) or stop (the
+#   # lane stops and reports).
+#   draft: stop
+# station_needs:
+#   # Extra needs of a station, on top of the built-in iterate, deliver and merge: network, token or both.
+#   ideate: network
+
 panel:
   # The practitioner panel answers the questions a human would normally be asked.
   practitioners: ["Kent Beck", "Martin Fowler", "Dave Farley", "Udi Dahan", "Robert C. Martin"]

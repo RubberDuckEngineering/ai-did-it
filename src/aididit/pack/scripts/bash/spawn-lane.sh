@@ -21,9 +21,18 @@
 # link start. With no map, nothing changes. A dry run then also prints "DRY-RUN-ENV: NAME=value"
 # lines for the environment the child would receive.
 #
+# Per-station executor (optional): the `station_executors`, `station_models`, `station_escalation` and
+# `station_needs` sections give a station (a link, or merge) an executor (inline, subagent or floor), for a
+# floor station the model alias it runs on (resolved through the model map above at every link start) and
+# the escalation rule the lane follows when the step fails or is unsure. A floor station's child gets
+# AIDIDIT_EXECUTOR and AIDIDIT_ESCALATE in its environment; an inline or subagent station is run by the
+# calling session, so nothing is started. A config that gives merge to anything but inline, or a step that
+# needs the network or the token to a floor lane, is rejected when the config loads.
+#
 # Output on success: SPAWNED lane=<lane> link=<link> pid=<pid> log=<path>
-# Exit codes: 0 ok, 2 usage/validation error (including a malformed model map),
-#             3 claude binary not found, 4 the link is assigned a model marked suspect.
+# Exit codes: 0 ok, 2 usage/validation error (including a malformed model map or station config),
+#             3 claude binary not found, 4 the link is assigned a model marked suspect,
+#             5 the link's station runs in the calling session (inline or subagent): nothing started.
 # The prompt is always passed as a single argv element; it is never evaluated by a shell.
 
 set -euo pipefail
@@ -36,7 +45,15 @@ readonly LEDGER_ROOT='.specify/aididit/lanes'
 readonly EXIT_USAGE=2
 readonly EXIT_NO_CLAUDE=3
 readonly EXIT_SUSPECT=4
+readonly EXIT_NOT_SPAWNED=5
 readonly CONFIG_FILE='.specify/extensions/aididit/aididit-config.yml'
+readonly STATIONS=(ideate draft iterate deliver investigate tidy merge)
+readonly EXECUTORS=(inline subagent floor)
+readonly ESCALATIONS=(inline subagent stop)
+readonly NEEDS=(network token)
+# Stations that push, open or merge a pull request: they need the network and the token. A project adds
+# more with station_needs.
+readonly BUILT_IN_NEEDS_STATIONS=(iterate deliver merge)
 readonly PIN_VARIABLES=(ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL)
 readonly ENTRY_PATTERN='^[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*):[[:space:]]*(.*)$'
 readonly ENV_KEY_PATTERN='^([A-Za-z0-9_-]+)\.([A-Za-z_][A-Za-z0-9_]*)$'
@@ -57,12 +74,22 @@ fail_config() {
     exit "$EXIT_USAGE"
 }
 
-# The model map: one row per "key: value" line of the five model sections, kept in parallel arrays.
+# in_list <word> <items...>: success when the word is one of the items.
+in_list() {
+    local word="$1" item
+    shift
+    for item in "$@"; do
+        if [ "$word" = "$item" ]; then return 0; fi
+    done
+    return 1
+}
+
+# The model map: one row per "key: value" line of the model and station sections, kept in parallel arrays.
 cfg_section=() cfg_key=() cfg_value=()
 
 load_model_map() {
     [ -f "$CONFIG_FILE" ] || return 0
-    local line section="" key value model name known_link candidate
+    local line section="" key value model name known_link candidate need
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         if [[ ! "$line" =~ [^[:space:]] ]] || [[ "$line" =~ ^[[:space:]]*# ]]; then continue; fi
@@ -72,6 +99,7 @@ load_model_map() {
         fi
         case "$section" in
             models|link_models|model_pins|model_bins|model_env) ;;
+            station_executors|station_models|station_escalation|station_needs) ;;
             *) continue ;;
         esac
         line="${line%%[[:space:]]#*}"
@@ -102,6 +130,27 @@ load_model_map() {
             model_env)
                 [[ "$key" =~ $ENV_KEY_PATTERN ]] || fail_config "model_env: key '$key' must be <model>.<NAME>"
                 ;;
+            station_*)
+                in_list "$key" "${STATIONS[@]}" ||
+                    fail_config "$section: '$key' is not a station (one of: ${STATIONS[*]})"
+                [ -n "$value" ] || fail_config "$section: station '$key' has no value"
+                case "$section" in
+                    station_executors)
+                        in_list "$value" "${EXECUTORS[@]}" ||
+                            fail_config "station_executors: station '$key' has unknown executor '$value' (one of: ${EXECUTORS[*]})"
+                        ;;
+                    station_escalation)
+                        in_list "$value" "${ESCALATIONS[@]}" ||
+                            fail_config "station_escalation: station '$key' has unknown escalation rule '$value' (one of: ${ESCALATIONS[*]})"
+                        ;;
+                    station_needs)
+                        while IFS= read -r need; do
+                            in_list "$need" "${NEEDS[@]}" ||
+                                fail_config "station_needs: station '$key' lists unknown need '$need' (use network and token)"
+                        done < <(list_items "$value")
+                        ;;
+                esac
+                ;;
         esac
         cfg_section+=("$section")
         cfg_key+=("$key")
@@ -120,15 +169,20 @@ model_map_get() {
     done
 }
 
-# model_list <section> <key>: the comma-separated value, one trimmed item per line.
-model_list() {
+# list_items <value>: a comma-separated value, one trimmed item per line.
+list_items() {
     local items item
-    IFS=',' read -r -a items <<<"$(model_map_get "$1" "$2")"
+    IFS=',' read -r -a items <<<"$1"
     for item in ${items[@]+"${items[@]}"}; do
         item="${item#"${item%%[![:space:]]*}"}"
         item="${item%"${item##*[![:space:]]}"}"
         if [ -n "$item" ]; then printf '%s\n' "$item"; fi
     done
+}
+
+# model_list <section> <key>: the comma-separated value, one trimmed item per line.
+model_list() {
+    list_items "$(model_map_get "$1" "$2")"
 }
 
 model_is_suspect() {
@@ -148,6 +202,67 @@ model_is_known() {
         esac
     done
     return 1
+}
+
+# station_needs_text <station>: "the network", "the token" or "the network and the token" when the station
+# needs either (built in for the stations that push or merge, plus station_needs), else nothing.
+station_needs_text() {
+    local station="$1" network=0 token=0 need
+    if in_list "$station" "${BUILT_IN_NEEDS_STATIONS[@]}"; then
+        network=1
+        token=1
+    fi
+    while IFS= read -r need; do
+        case "$need" in
+            network) network=1 ;;
+            token) token=1 ;;
+        esac
+    done < <(model_list station_needs "$station")
+    if [ "$network" -eq 1 ] && [ "$token" -eq 1 ]; then
+        printf 'the network and the token'
+    elif [ "$network" -eq 1 ]; then
+        printf 'the network'
+    elif [ "$token" -eq 1 ]; then
+        printf 'the token'
+    fi
+}
+
+# validate_stations: the rules that hold for the whole config, whichever link starts. Station order.
+validate_stations() {
+    local station executor station_model escalation needs
+    for station in "${STATIONS[@]}"; do
+        executor="$(model_map_get station_executors "$station")"
+        station_model="$(model_map_get station_models "$station")"
+        escalation="$(model_map_get station_escalation "$station")"
+        if [ -z "$executor" ]; then
+            [ -z "$station_model" ] ||
+                fail_config "station '$station' has an alias in station_models but no executor in station_executors"
+            [ -z "$escalation" ] ||
+                fail_config "station '$station' has a rule in station_escalation but no executor in station_executors"
+            continue
+        fi
+        if [ "$station" = "merge" ] && [ "$executor" != "inline" ]; then
+            fail_config "station_executors: station 'merge' cannot be given to the $executor executor: merge cannot be delegated (only inline is allowed)"
+        fi
+        if [ "$executor" != "floor" ]; then
+            [ -z "$station_model" ] ||
+                fail_config "station_models: station '$station' runs on the $executor executor; an alias applies only to the floor executor"
+            [ -z "$escalation" ] ||
+                fail_config "station_escalation: station '$station' runs on the $executor executor; an escalation rule applies only to the floor executor"
+            continue
+        fi
+        needs="$(station_needs_text "$station")"
+        [ -z "$needs" ] ||
+            fail_config "station_executors: station '$station' needs $needs, so it cannot run on the floor executor"
+        [ -n "$station_model" ] ||
+            fail_config "station '$station' runs on the floor executor but station_models has no alias for it"
+        [ -n "$escalation" ] ||
+            fail_config "station '$station' runs on the floor executor but station_escalation has no rule for it"
+        if [ -n "$(model_map_get link_models "$station")" ] &&
+            [ "$(model_map_get link_models "$station")" != "$station_model" ]; then
+            fail_config "station '$station' has model '$(model_map_get link_models "$station")' in link_models but alias '$station_model' in station_models; use one"
+        fi
+    done
 }
 
 lane="" link="" prompt_file="" mode="claude" dry_run=0
@@ -201,8 +316,19 @@ if [ -n "${AIDIDIT_CLAUDE_BIN:-}" ]; then bin_is_explicit=1; fi
 # (the global binary, as before). The map is read here, at every link start, and never cached.
 child_env=()
 load_model_map
-model="$(model_map_get link_models "$link")"
-if [ -n "$model" ]; then
+validate_stations
+# The station's executor (optional): a floor station's alias takes the place of the link's model; a station
+# the calling session runs (inline, subagent) starts no session.
+executor="$(model_map_get station_executors "$link")"
+model=""
+case "$executor" in
+    floor) model="$(model_map_get station_models "$link")" ;;
+    inline|subagent) ;;
+    *) model="$(model_map_get link_models "$link")" ;;
+esac
+if [ "$executor" = "inline" ] || [ "$executor" = "subagent" ]; then
+    :
+elif [ -n "$model" ]; then
     if model_is_suspect "$model"; then
         printf "spawn-lane: link '%s' is assigned model '%s', which is marked suspect in %s; clear it (models.suspect) or assign another model\n" \
             "$link" "$model" "$CONFIG_FILE" >&2
@@ -231,6 +357,11 @@ if [ -n "$model" ]; then
         fi
     done
 fi
+escalation=""
+if [ "$executor" = "floor" ]; then
+    escalation="$(model_map_get station_escalation "$link")"
+    child_env+=("AIDIDIT_EXECUTOR=floor" "AIDIDIT_ESCALATE=$escalation")
+fi
 
 if [ "$mode" = "claude-remote" ]; then
     claude_args=(--remote-control "${lane}-${link}" "$prompt")
@@ -248,7 +379,17 @@ if [ "$dry_run" -eq 1 ]; then
     for pair in ${child_env[@]+"${child_env[@]}"}; do
         printf 'DRY-RUN-ENV: %s\n' "$pair"
     done
+    case "$executor" in
+        floor) printf 'DRY-RUN-EXECUTOR: floor model=%s escalate=%s\n' "$model" "$escalation" ;;
+        inline|subagent) printf 'DRY-RUN-EXECUTOR: %s\n' "$executor" ;;
+    esac
     exit 0
+fi
+
+if [ "$executor" = "inline" ] || [ "$executor" = "subagent" ]; then
+    printf "spawn-lane: link '%s' is set to run on the %s executor in %s (station_executors); nothing was started: run it in the calling session\n" \
+        "$link" "$executor" "$CONFIG_FILE" >&2
+    exit "$EXIT_NOT_SPAWNED"
 fi
 
 if [ "$bin_is_explicit" -eq 1 ] && [ -f "$claude_bin" ] && [ -x "$claude_bin" ]; then

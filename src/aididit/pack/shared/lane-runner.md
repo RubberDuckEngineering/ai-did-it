@@ -81,15 +81,27 @@ The claude binary is `$AIDIDIT_CLAUDE_BIN` if set, otherwise `claude` on `PATH`.
 
 Order of choice: the link's own assignment, then the first non-suspect default, then `AIDIDIT_CLAUDE_BIN`, then `claude` on `PATH`. A link the map does not cover, and a project with no map, start exactly as before with nothing added to the environment. A model used by a link needs at least one entry in `model_pins`, `model_bins` or `model_env`. A line in these sections that is not `key: value`, a `link_models` key that is not a link, an unknown model, or a `model_env` key without a model and a name stops the start with exit 2 and says which; the scripts never fall back silently. A dry run prints one extra `DRY-RUN-ENV: NAME=value` line per variable it would add.
 
+**Per-station executors (optional).** The config can also say who runs each step. A station is a lane link or `merge`. Both scripts read these sections at the start of every link, together with the model sections above, and check the whole config every time:
+
+| Key | Meaning |
+|---|---|
+| `station_executors.<station>` | `inline` or `subagent`: the calling session runs the step, so `spawn-lane` starts nothing (exit 5). `floor`: the step runs as its own session, on the alias in `station_models`. |
+| `station_models.<station>` | A `floor` station's model alias: a model name with an entry in `model_pins`, `model_bins` or `model_env`. It is resolved at every link start, so changing what is behind the alias applies to the next link and nothing else changes. Required for `floor`; not allowed on another executor. |
+| `station_escalation.<station>` | What a `floor` station does when its step fails or is unsure: `inline` (the session that started the lane takes the step over), `subagent` (a subagent of that session does) or `stop` (the lane stops and reports). Required for `floor`; not allowed on another executor. |
+| `station_needs.<station>` | `network`, `token` or both: extra needs of a station. `iterate`, `deliver` and `merge` always need both (they push, open and merge pull requests). |
+
+A `floor` station's child gets `AIDIDIT_EXECUTOR=floor` and `AIDIDIT_ESCALATE=<rule>` in its environment, on top of the model's own pin, binary and variables; a dry run prints them as `DRY-RUN-ENV` lines and ends with `DRY-RUN-EXECUTOR: <executor> [model=<alias> escalate=<rule>]`. The load is rejected with exit 2 and the reason when: `merge` is given any executor but `inline` (merge cannot be delegated); a station that needs the network or the token is given `floor`; a value is not one of the lists above, a key is not a station, or a line is not `key: value`; a station has a model alias or an escalation rule without a `floor` executor, or `floor` without both; `link_models` and `station_models` name different models for one station; or the starting station's alias has no entry in the model map. A project with none of these sections starts every link exactly as before, with nothing added to the environment. This slice only carries the choice to the session it starts: a `floor` lane's model server and the handling of the escalation rule are not part of it, and `subagent` as the executor of a whole link goes against the rule above that a subagent is never a whole link under `claude` and `claude-remote`.
+
 **Output and exit codes** (both scripts):
 
 | Result | stdout | Exit |
 |---|---|---|
 | Started | `SPAWNED lane=<lane> link=<link> pid=<pid> log=<path>` | 0 |
 | `--dry-run` / `-DryRun` | `DRY-RUN: <bin> <args...>` (newlines in the prompt shown as `\n`); nothing created | 0 |
-| Bad arguments, invalid lane id or link, missing or empty prompt file, prompt too long, malformed model map | message on stderr | 2 |
+| Bad arguments, invalid lane id or link, missing or empty prompt file, prompt too long, malformed model map or station config | message on stderr | 2 |
 | Claude binary not found | message on stderr | 3 |
 | The link is assigned a model marked suspect | message naming the model on stderr; nothing started | 4 |
+| The link's station is `inline` or `subagent` | message on stderr; nothing started: run it in the calling session | 5 |
 
 **Verify the start.** Record the pid from the `SPAWNED` line in `ledger.md`. A few seconds later, check the process is still alive (`kill -0 <pid>` or `Get-Process -Id <pid>`) and check again in a later step. A process that has already exited means the link failed: read the log.
 
@@ -123,6 +135,7 @@ To stop a link, end its process by the pid recorded in `ledger.md` and append a 
 | Exit 2 | Fix the arguments or the prompt file; nothing was started |
 | Exit 3 | Install Claude Code or set `AIDIDIT_CLAUDE_BIN`; or switch `lanes.runner` to `inline` |
 | Exit 4 | The link's model is marked suspect: assign another model, or remove the name from `models.suspect` once cleared |
+| Exit 5 | The link's station is set to `inline` or `subagent`: run the step in the calling session, or change `station_executors` |
 | Process exits within seconds | Read `<link>.log` (and `<link>.err.log`); fix and restart from the same prompt file |
 | Cannot start any session | Report the prompt file path so the human can run it by hand; mark the lane `MANUAL` in its ledger |
 
