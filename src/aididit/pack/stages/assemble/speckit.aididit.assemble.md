@@ -158,7 +158,7 @@ A board this command cannot read is a hard stop, never an assumed-empty column. 
 python .specify/extensions/aididit/scripts/resume-scan.py --batch-size <lanes.resume_batch_size> --max-parallel <lanes.max_parallel>
 ```
 
-Use `python3` or `py -3` where that is the interpreter's name. On a box nothing interrupted, it prints no `RESUME`, `NEXT` or `ASK` line and exits 0 (it may still list lanes that are `RUNNING`, `HELD` or `AWAIT-MERGE`, which need nothing started): go on to Phase 1. Exit 1 means at least one `RESUME`, `NEXT` or `ASK` line. Act on every line without asking:
+Use `python3` or `py -3` where that is the interpreter's name. On a box nothing interrupted, it prints no `RESUME`, `NEXT` or `ASK` line and exits 0 (it may still list lanes that are `RUNNING`, `HELD`, `AWAIT-MERGE` or `UNREADABLE`, which need nothing started): go on to Phase 1. Exit 1 means at least one `RESUME`, `NEXT` or `ASK` line. Act on every line without asking:
 
 | Line | What it means | Do |
 |---|---|---|
@@ -168,6 +168,7 @@ Use `python3` or `py -3` where that is the interpreter's name. On a box nothing 
 | `HELD <lane> <link>` | The human was already asked and has not restarted it | Do not restart it; list it again in the report |
 | `RUNNING <lane> <link>` | Its process is still alive and was started in this boot | Leave it; list it in the resume file |
 | `AWAIT-MERGE <lane> deliver` | The PR is green and waits for the merge | Nothing now: the merge check in Phase 3 handles it |
+| `UNREADABLE <lane> ledger.md reason=not-utf-8` | The lane's ledger holds bytes that are not UTF-8, so the scan could not read what the lane was doing | Leave the lane alone and start nothing for it; list it in the report and tell the human the lane and the file |
 
 **Before you relaunch a `RESUME` link, set its leftovers aside.** A crash can leave unsaved changes in the lane's worktree, and they are the only reason such a lane used to wait for a human. Run, for that lane, from the primary checkout:
 

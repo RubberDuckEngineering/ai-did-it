@@ -456,6 +456,32 @@ def test_a_remote_that_cannot_be_read_stops_before_anything_is_guessed_or_writte
     assert not drilled.lanes.exists()
 
 
+def _files_under(base):
+    """Every path under `base` that is not git's own state, so a file written anywhere shows up."""
+    return sorted(str(path.relative_to(base)) for path in base.rglob("*") if ".git" not in path.parts)
+
+
+def test_a_fetch_that_times_out_is_the_same_stop_as_an_unreachable_remote_and_writes_nothing(
+    drilled, rebuild, capsys
+):
+    calls = []
+
+    def stalled(argv, *args, **kwargs):
+        calls.append((list(argv), kwargs.get("timeout")))
+        if "fetch" in argv:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.run(argv, *args, **kwargs)
+
+    before = _files_under(drilled.base)
+
+    assert drilled.run(rebuild, "--rebuild", runner=stalled) == 3
+
+    assert lines(capsys) == ["STOP remote-unreachable"]
+    assert calls[-1] == (["git", "fetch", "--prune", "origin"], rebuild.FETCH_TIMEOUT), "nothing ran after it"
+    assert _files_under(drilled.base) == before
+    assert not drilled.lanes.exists()
+
+
 def test_a_default_branch_the_remote_does_not_have_is_a_usage_error(drilled, rebuild, capsys):
     argv = ["--repo", str(drilled.fresh), "--lanes-dir", str(drilled.lanes), "--default-branch", "nope"]
 

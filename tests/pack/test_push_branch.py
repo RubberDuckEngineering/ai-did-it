@@ -284,6 +284,47 @@ def test_the_gate_timeout_can_be_given_on_the_command_line(push, story):
     assert "reason=gate-timeout" in story.lines()[0]["rest"]
 
 
+class _GateOnAPipe(AssertionError):
+    """The gate's output went to a pipe, which a stalled child can keep open past the kill."""
+
+
+def _runner_with_a_gate_child_that_keeps_stdout_open(calls):
+    """Git runs for real. The gate is a program whose child keeps its stdout open past the timeout.
+
+    The Windows hang cannot be reproduced on Linux, so the fake models its cause: a gate started with a pipe
+    for its output (`capture_output`, or PIPE for stdout or stderr) would block in `communicate()` after the
+    kill, waiting for an end of file a grandchild never sends; the fake raises `_GateOnAPipe` instead of
+    hanging the test. A gate started on a file has no pipe to wait for, so it is killed at the timeout and
+    the call raises `TimeoutExpired`, as it does on every platform."""
+
+    def runner(argv, *args, **kwargs):
+        if argv[:1] == ["git"]:
+            return subprocess.run(argv, *args, **kwargs)
+        calls.append(kwargs)
+        if kwargs.get("capture_output") or subprocess.PIPE in (kwargs.get("stdout"), kwargs.get("stderr")):
+            raise _GateOnAPipe("the gate's output goes to a pipe a stalled child can keep open")
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    return runner
+
+
+def test_a_gate_whose_child_keeps_stdout_open_past_the_timeout_halts_with_gate_timeout(push, story):
+    commit(story.work, "task1.txt")
+    story.set_config(gates=[{"name": "slow-scan", "argv": GATE_SLOW}], timeout=1)
+    calls = []
+
+    assert story.run(push, runner=_runner_with_a_gate_child_that_keeps_stdout_open(calls)) == 4
+
+    assert BRANCH not in story.remote_branches()
+    [line] = story.lines()
+    assert line["kind"] == "PUSHBLOCKED" and line["rest"] == " reason=gate-timeout gate=slow-scan"
+    [gate_call] = calls
+    assert gate_call["timeout"] == 1
+    assert hasattr(gate_call["stdout"], "fileno"), "the gate's output goes to a file, never to a pipe"
+    assert gate_call["stderr"] == subprocess.STDOUT
+    assert not gate_call.get("capture_output")
+
+
 def test_with_no_gate_configured_nothing_is_pushed(push, story):
     commit(story.work, "task1.txt")
     story.set_config(gates=[])

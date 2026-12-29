@@ -45,7 +45,8 @@ worktree and composes the prompt. Every value written to a ledger passes through
 
 Exit codes (EXIT_MEANINGS): 0 nothing waits for a person, or every lane was rebuilt; 1 a lane is listed and
 not rebuilt, its PR state is unknown, or its lane id is taken; 2 not a repository, or a bad argument; 3 the
-remote could not be read, and nothing was listed or written.
+remote could not be read (the fetch failed, or did not answer within FETCH_TIMEOUT), and nothing was listed
+or written.
 """
 
 from __future__ import annotations
@@ -324,7 +325,11 @@ def main(
     if _git(run, args.repo, "rev-parse", "--git-dir").returncode != 0:
         print(f"rebuild-lanes: not a git repository: {args.repo}", file=sys.stderr)
         return 2
-    if _git(run, args.repo, "fetch", "--prune", args.remote, timeout=FETCH_TIMEOUT).returncode != 0:
+    try:
+        fetched = _git(run, args.repo, "fetch", "--prune", args.remote, timeout=FETCH_TIMEOUT).returncode == 0
+    except subprocess.TimeoutExpired:
+        fetched = False  # a fetch that does not answer is an unreachable remote, not a crash
+    if not fetched:
         print("STOP remote-unreachable")
         return 3
     default_ref = f"refs/remotes/{args.remote}/{args.default_branch}"

@@ -16,6 +16,11 @@ One line per lane that needs attention, in lane-id order:
     HELD <lane> <link>                             already asked about and not restarted since
     RUNNING <lane> <link>                          its process is still alive: leave it alone
     AWAIT-MERGE <lane> deliver                     Deliver is done and the merge check is the human's
+    UNREADABLE <lane> ledger.md reason=not-utf-8   the ledger is not valid UTF-8: reported, left alone
+
+An unreadable ledger is REPORTED, not read with replacement characters and not guessed at: the lane is
+named (never the bytes), nothing is started or asked for it, and every other lane is scanned as usual. It is
+a line for a person, like HELD, so it never makes the exit code 1 on its own.
 
 Exit 0 means nothing needs starting or asking. Exit 1 means at least one RESUME, NEXT or ASK line.
 A lane that ended prints nothing, and a box nothing interrupted prints no RESUME, NEXT or ASK line
@@ -50,6 +55,7 @@ CHAIN = ("ideate", "draft", "iterate", "deliver", "investigate", "tidy")
 KINDS = ("START", "FINISH", "SPAWNED", "ASKED", "REBUILT")
 ACTIONABLE = ("RESUME", "NEXT", "ASK")
 ACTIONS = (*ACTIONABLE, "HELD", "RUNNING", "AWAIT-MERGE")
+UNREADABLE = "UNREADABLE"  # a report, not an action: the lane's ledger is not valid UTF-8
 CUT_OFF_LIMIT = 2
 ENTRY = re.compile(rf"^- \S+ ({'|'.join(KINDS)})((?: \S+=\S*)*)(?: .*)?$")
 ENDS = {("ideate", "declined"), ("ideate", "discharged"), ("tidy", None)}
@@ -222,7 +228,11 @@ def scan(
     lines, started = [], 0
     for ledger in sorted(lanes_dir.glob("*/ledger.md")):
         lane = ledger.parent
-        entries = parse(ledger.read_text(encoding="utf-8"))
+        try:
+            entries = parse(ledger.read_text(encoding="utf-8"))
+        except UnicodeDecodeError:
+            lines.append(f"{UNREADABLE} {lane.name} {ledger.name} reason=not-utf-8")
+            continue
         action = decide(entries, (lane / "ideate.prompt.md").exists(), is_alive)
         if action is None:
             continue

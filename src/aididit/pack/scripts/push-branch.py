@@ -16,7 +16,9 @@ What it does, in order:
      `allow_ungated: true` the push is halted (fail closed). A malformed setting also halts it.
   3. Runs every gate (the config's, then any `--gate`) with a timeout. A gate that fails, times out or
      cannot start halts the push. Gate output is thrown away: only the gate's name and exit code are
-     recorded, so a scanner can never echo a secret into the ledger. Each gate is told what is about to
+     recorded, so a scanner can never echo a secret into the ledger. It goes to a file, not a pipe, so a
+     child the gate left running cannot hold a pipe open past the timeout (`reason=gate-timeout`, exit 4,
+     at the timeout on every OS). Each gate is told what is about to
      leave the machine: the environment variable AIDIDIT_PUSH_RANGE and any `{range}` in its arguments
      hold `<upstream>..<branch>`, or `<remote default>..<branch>` on the first push, or just `<branch>`
      when no remote-tracking ref is known (everything reachable). `--base <commit>` starts the range
@@ -245,20 +247,26 @@ def _label(gate) -> str:
 
 
 def _run_gates(run, repo: Path, gates: list, timeout: float, push_range: str) -> None:
+    """Run every gate. A gate's output goes to a file that is thrown away, not to a pipe: after the kill at
+    the timeout, `communicate()` on a pipe waits for an end of file, and a child the gate started (a stalled
+    scanner, an ssh helper) can hold that pipe open, so on Windows the timeout would never return. With no
+    pipe there is nothing to wait for, and the halt (`gate-timeout`, exit 4) comes at the timeout, as for
+    `_push`."""
     env = {**os.environ, "AIDIDIT_PUSH_RANGE": push_range}
     for gate in gates:
         name = _label(gate)
         argv = [part.replace(RANGE_PLACEHOLDER, push_range) for part in _argv(gate)]
-        try:
-            result = run(argv, cwd=repo, capture_output=True, timeout=timeout, env=env)
-        except subprocess.TimeoutExpired:
-            raise Halt(
-                4, "PUSHBLOCKED", f" reason=gate-timeout gate={name}", f"gate {name} timed out"
-            ) from None
-        except OSError:
-            raise Halt(
-                4, "PUSHBLOCKED", f" reason=gate-failed gate={name} exit=127", f"gate {name} cannot start"
-            ) from None
+        with tempfile.TemporaryFile() as sink:
+            try:
+                result = run(argv, cwd=repo, stdout=sink, stderr=subprocess.STDOUT, timeout=timeout, env=env)
+            except subprocess.TimeoutExpired:
+                raise Halt(
+                    4, "PUSHBLOCKED", f" reason=gate-timeout gate={name}", f"gate {name} timed out"
+                ) from None
+            except OSError:
+                raise Halt(
+                    4, "PUSHBLOCKED", f" reason=gate-failed gate={name} exit=127", f"gate {name} cannot start"
+                ) from None
         if result.returncode != 0:
             code = result.returncode
             raise Halt(
