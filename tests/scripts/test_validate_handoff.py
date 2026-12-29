@@ -1,0 +1,580 @@
+"""The handoff validator (`scripts/validate-handoff.py`) checks a handoff against its versioned contract.
+
+Contract: `validate-handoff.py --contract panel-verdict <handoff.json> [--root <dir>] [--log <file>]` reads
+the handoff, prints one error per line as `<field path>: <reason>` (contract field order, then evidence in
+order), and exits 0 when it is valid, 1 when it is not, 2 on a usage problem. A schema checks shape, not
+truth: the evidence a handoff cites is confirmed by this script, never by a model. A cited file must exist
+under the root, a cited test must be defined by that name in the cited Python file (read with `ast`, never
+run), and a cited quote must appear in the cited file byte for byte once runs of whitespace are collapsed
+(case matters). `unknown` is a valid answer where the contract allows it. Every check logs one line carrying
+the contract's name and version.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from aididit._pack import PACK_DIR
+
+SCRIPT = PACK_DIR / "scripts" / "validate-handoff.py"
+SAMPLE_TESTS = '''\
+"""A docstring that spells out def test_in_docstring(): pass"""
+NOTE = """
+def test_in_string():
+    pass
+"""
+# def test_in_comment(): pass
+
+
+def test_plain():
+    pass
+
+
+async def test_async():
+    pass
+
+
+class TestGroup:
+    def test_method(self):
+        pass
+
+
+def outer():
+    def test_nested():
+        pass
+'''
+NOTES = "The panel said:\n  make it work,   make it right,\nmake it fast.\nCase Matters Here.\n"
+
+
+@functools.cache
+def _load() -> ModuleType:
+    """Load the hyphenated script under the package's namespace: coverage matches `aididit` by module name."""
+    spec = importlib.util.spec_from_file_location("aididit.pack.scripts.validate_handoff", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    project = tmp_path / "project"
+    (project / "docs").mkdir(parents=True)
+    (project / "tests").mkdir()
+    (project / "docs" / "notes.md").write_text(NOTES, encoding="utf-8")
+    (project / "tests" / "test_sample.py").write_text(SAMPLE_TESTS, encoding="utf-8")
+    return project
+
+
+def verdict(**changes) -> dict:
+    """A valid panel verdict, with `changes` applied; a value of None removes the field."""
+    base = {
+        "contract": "panel-verdict",
+        "version": 1,
+        "member": "member-a",
+        "verdict": "B",
+        "confidence": "high",
+        "reasoning": "Option B costs less and can be undone.",
+        "evidence": [{"kind": "file", "ref": "docs/notes.md"}],
+    }
+    merged = {**base, **changes}
+    return {key: value for key, value in merged.items() if value is not None}
+
+
+def evidence(*entries: dict) -> dict:
+    return verdict(evidence=list(entries))
+
+
+def check(root: Path, handoff, capsys, *extra: str) -> tuple[int, list[str], str]:
+    """Run the validator's main on `handoff` (a dict, or text for a file that is not JSON)."""
+    path = root.parent / "handoff.json"
+    path.write_text(handoff if isinstance(handoff, str) else json.dumps(handoff), encoding="utf-8")
+    code = _load().main(["--contract", "panel-verdict", str(path), "--root", str(root), *extra])
+    captured = capsys.readouterr()
+    return code, captured.out.splitlines(), captured.err
+
+
+def errors_of(root: Path, handoff, capsys) -> list[str]:
+    return check(root, handoff, capsys)[1]
+
+
+# -- a valid handoff ----------------------------------------------------------------------------
+
+
+def test_a_valid_verdict_passes_with_exit_0_and_no_errors(root, capsys):
+    assert check(root, verdict(), capsys)[:2] == (0, [])
+
+
+def test_the_contract_is_versioned():
+    contract = _load().load_contract("panel-verdict")
+
+    assert (contract["name"], contract["version"]) == ("panel-verdict", 1)
+
+
+# -- shape ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("handoff", "expected"),
+    [
+        (verdict(member=None), ["member: required field is missing"]),
+        (verdict(member=7), ["member: expected string, got integer"]),
+        (verdict(member=""), ["member: must not be empty"]),
+        (verdict(confidence="certain"), ['confidence: "certain" is not one of: high, medium, low, unknown']),
+        (
+            verdict(verdict="AB"),
+            ['verdict: "AB" does not match ^([A-Z]|ABSTAIN)$ (unknown is also accepted)'],
+        ),
+        (verdict(version=2), ["version: expected 1, got 2"]),
+        (verdict(version="1"), ["version: expected integer, got string"]),
+        (verdict(contract="other-contract"), ['contract: expected "panel-verdict", got "other-contract"']),
+        (verdict(colour="red"), ["colour: unexpected field"]),
+        (verdict(evidence=None), ['evidence: a verdict of "B" needs at least one piece of evidence']),
+        (verdict(evidence=[]), ['evidence: a verdict of "B" needs at least one piece of evidence']),
+        (verdict(evidence="docs/notes.md"), ["evidence: expected list, got string"]),
+        (evidence("docs/notes.md"), ["evidence[0]: expected object, got string"]),
+        (evidence({"ref": "docs/notes.md"}), ["evidence[0].kind: required field is missing"]),
+        (
+            evidence({"kind": "link", "ref": "docs/notes.md"}),
+            ['evidence[0].kind: "link" is not one of: file, test, quote'],
+        ),
+        (evidence({"kind": "file"}), ["evidence[0].ref: required field is missing"]),
+        (
+            evidence({"kind": "quote", "ref": "docs/notes.md"}),
+            ["evidence[0].text: required field is missing"],
+        ),
+        (
+            evidence({"kind": "file", "ref": "docs/notes.md", "why": "x"}),
+            ["evidence[0].why: unexpected field"],
+        ),
+        (["not", "an", "object"], ["$: expected object, got list"]),
+        ("{not json", ["$: not valid JSON (line 1, column 2)"]),
+    ],
+    ids=[
+        "missing-field",
+        "wrong-type",
+        "empty-text",
+        "bad-enum",
+        "bad-pattern",
+        "wrong-version",
+        "version-as-text",
+        "wrong-contract",
+        "unexpected-field",
+        "letter-without-evidence",
+        "empty-evidence",
+        "evidence-not-a-list",
+        "entry-not-an-object",
+        "entry-without-kind",
+        "entry-bad-kind",
+        "entry-without-ref",
+        "quote-without-text",
+        "entry-unexpected-field",
+        "not-an-object",
+        "not-json",
+    ],
+)
+def test_each_shape_error_is_one_exact_line_and_exit_1(root, capsys, handoff, expected):
+    code, lines, _ = check(root, handoff, capsys)
+
+    assert (code, lines) == (1, expected)
+
+
+def test_errors_come_in_contract_field_order_then_evidence_order(root, capsys):
+    handoff = verdict(
+        member=None,
+        confidence="certain",
+        evidence=[
+            {"kind": "file", "ref": "docs/missing.md"},
+            {"kind": "link", "ref": "docs/notes.md"},
+            {"kind": "file", "ref": "docs/notes.md"},
+        ],
+        zebra=1,
+        apple=2,
+    )
+
+    assert errors_of(root, handoff, capsys) == [
+        "member: required field is missing",
+        'confidence: "certain" is not one of: high, medium, low, unknown',
+        "evidence[0].ref: no such file: docs/missing.md",
+        'evidence[1].kind: "link" is not one of: file, test, quote',
+        "apple: unexpected field",
+        "zebra: unexpected field",
+    ]
+
+
+# -- unknown is an answer -------------------------------------------------------------------------
+
+
+def test_unknown_is_a_valid_verdict_and_confidence_and_needs_no_evidence(root, capsys):
+    handoff = verdict(verdict="unknown", confidence="unknown", evidence=[])
+
+    assert check(root, handoff, capsys)[:2] == (0, [])
+
+
+def test_abstain_needs_no_evidence(root, capsys):
+    assert check(root, verdict(verdict="ABSTAIN", evidence=[]), capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("handoff", "expected"),
+    [
+        (
+            evidence({"kind": "unknown", "ref": "docs/notes.md"}),
+            ['evidence[0].kind: "unknown" is not one of: file, test, quote'],
+        ),
+        (verdict(contract="unknown"), ['contract: expected "panel-verdict", got "unknown"']),
+        (verdict(version="unknown"), ["version: expected integer, got string"]),
+    ],
+    ids=["evidence-kind", "contract", "version"],
+)
+def test_unknown_is_rejected_where_the_contract_does_not_allow_it(root, capsys, handoff, expected):
+    assert errors_of(root, handoff, capsys) == expected
+
+
+# -- evidence: files ------------------------------------------------------------------------------
+
+
+def test_a_cited_file_that_is_missing_is_an_error(root, capsys):
+    handoff = evidence({"kind": "file", "ref": "docs/missing.md"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: no such file: docs/missing.md"]
+
+
+def test_a_cited_folder_is_not_a_file(root, capsys):
+    assert errors_of(root, evidence({"kind": "file", "ref": "docs"}), capsys) == [
+        "evidence[0].ref: not a file: docs"
+    ]
+
+
+def test_a_path_that_climbs_out_of_the_root_is_refused_even_when_the_file_exists(root, capsys):
+    (root.parent / "outside.md").write_text("secret", encoding="utf-8")
+
+    handoff = evidence({"kind": "file", "ref": "../outside.md"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: path is outside the root: ../outside.md"]
+
+
+def test_an_absolute_path_is_refused_even_when_the_file_exists(root, capsys):
+    outside = root.parent / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+
+    handoff = evidence({"kind": "file", "ref": str(outside)})
+
+    assert errors_of(root, handoff, capsys) == [f"evidence[0].ref: path is outside the root: {outside}"]
+
+
+def test_a_link_that_points_out_of_the_root_is_refused(root, capsys):
+    outside = root.parent / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+    try:
+        os.symlink(outside, root / "docs" / "link.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("this platform cannot create symbolic links")
+
+    handoff = evidence({"kind": "file", "ref": "docs/link.md"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: path is outside the root: docs/link.md"]
+
+
+# -- evidence: tests --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "tests/test_sample.py::test_plain",
+        "tests/test_sample.py::test_async",
+        "tests/test_sample.py::TestGroup::test_method",
+        "tests/test_sample.py::test_plain[case-a]",
+    ],
+    ids=["function", "async-function", "method", "parametrized"],
+)
+def test_a_test_defined_by_that_name_is_found(root, capsys, ref):
+    assert check(root, evidence({"kind": "test", "ref": ref}), capsys)[:2] == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("ref", "expected"),
+    [
+        ("tests/test_none.py::test_plain", "no such file: tests/test_none.py"),
+        ("tests/test_sample.py::test_absent", "no test named test_absent in tests/test_sample.py"),
+        ("tests/test_sample.py::test_in_string", "no test named test_in_string in tests/test_sample.py"),
+        ("tests/test_sample.py::test_in_comment", "no test named test_in_comment in tests/test_sample.py"),
+        (
+            "tests/test_sample.py::test_in_docstring",
+            "no test named test_in_docstring in tests/test_sample.py",
+        ),
+        ("tests/test_sample.py::test_nested", "no test named test_nested in tests/test_sample.py"),
+        (
+            "tests/test_sample.py::TestGroup::test_plain",
+            "no test named test_plain in class TestGroup of tests/test_sample.py",
+        ),
+        (
+            "tests/test_sample.py::TestMissing::test_method",
+            "no test named test_method in class TestMissing of tests/test_sample.py",
+        ),
+        ("tests/test_sample.py", "expected <file>::<test name>"),
+        ("tests/test_sample.py::", "expected <file>::<test name>"),
+        ("../outside.py::test_plain", "path is outside the root: ../outside.py"),
+    ],
+    ids=[
+        "missing-file",
+        "missing-name",
+        "name-in-a-string",
+        "name-in-a-comment",
+        "name-in-a-docstring",
+        "nested-function",
+        "name-in-the-wrong-class",
+        "missing-class",
+        "no-name",
+        "empty-name",
+        "outside-the-root",
+    ],
+)
+def test_a_test_that_is_not_defined_by_that_name_is_an_error(root, capsys, ref, expected):
+    assert errors_of(root, evidence({"kind": "test", "ref": ref}), capsys) == [f"evidence[0].ref: {expected}"]
+
+
+def test_a_test_in_a_file_that_is_not_python_is_an_error(root, capsys):
+    (root / "tests" / "test_broken.py").write_text("def test_x(:\n", encoding="utf-8")
+
+    handoff = evidence({"kind": "test", "ref": "tests/test_broken.py::test_x"})
+
+    assert errors_of(root, handoff, capsys) == [
+        "evidence[0].ref: tests/test_broken.py is not valid Python (line 1)"
+    ]
+
+
+def test_a_cited_test_is_read_never_run(root, capsys):
+    marker = root / "ran.txt"
+    effect = f"Path({str(marker)!r}).write_text('ran')"
+    source = f"from pathlib import Path\n{effect}\n\n\ndef test_effect():\n    pass\n"
+    (root / "tests" / "test_effect.py").write_text(source, encoding="utf-8")
+
+    code = check(root, evidence({"kind": "test", "ref": "tests/test_effect.py::test_effect"}), capsys)[0]
+
+    assert (code, marker.exists()) == (0, False)
+
+
+# -- evidence: quotes -------------------------------------------------------------------------------
+
+
+def test_a_quote_matches_once_whitespace_is_collapsed(root, capsys):
+    quote = "make it work, make it right,\n   make it fast."
+
+    handoff = evidence({"kind": "quote", "ref": "docs/notes.md", "text": f"  {quote}  "})
+
+    assert check(root, handoff, capsys)[:2] == (0, [])
+
+
+def test_a_quote_that_is_not_in_the_file_is_an_error(root, capsys):
+    handoff = evidence({"kind": "quote", "ref": "docs/notes.md", "text": "make it cheap"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].text: not found in docs/notes.md"]
+
+
+def test_a_quote_in_a_different_case_does_not_match(root, capsys):
+    handoff = evidence({"kind": "quote", "ref": "docs/notes.md", "text": "CASE MATTERS HERE."})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].text: not found in docs/notes.md"]
+
+
+def test_a_quote_with_a_different_character_does_not_match(root, capsys):
+    (root / "docs" / "curly.md").write_text("It" + chr(0x2019) + "s the simplest thing.\n", encoding="utf-8")
+
+    handoff = evidence({"kind": "quote", "ref": "docs/curly.md", "text": "It's the simplest thing."})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].text: not found in docs/curly.md"]
+
+
+@pytest.mark.parametrize("text", ["", "   \n\t "], ids=["empty", "blank"])
+def test_an_empty_quote_is_an_error(root, capsys, text):
+    handoff = evidence({"kind": "quote", "ref": "docs/notes.md", "text": text})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].text: must not be empty"]
+
+
+def test_a_quote_from_a_missing_file_says_so_once(root, capsys):
+    handoff = evidence({"kind": "quote", "ref": "docs/missing.md", "text": "anything"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: no such file: docs/missing.md"]
+
+
+def test_a_quote_from_a_file_that_is_not_text_is_an_error(root, capsys):
+    (root / "docs" / "blob.bin").write_bytes(b"\xff\xfe\x00bad")
+
+    handoff = evidence({"kind": "quote", "ref": "docs/blob.bin", "text": "bad"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: docs/blob.bin is not UTF-8 text"]
+
+
+# -- the log line -----------------------------------------------------------------------------------
+
+
+def test_the_log_line_names_the_contract_and_its_version():
+    contract = _load().load_contract("panel-verdict")
+    now = datetime(2026, 12, 29, 14, 44, tzinfo=UTC)
+
+    assert _load().log_line(contract, [], now) == (
+        "- 2026-12-29T14:44Z HANDOFFCHECK contract=panel-verdict version=1 result=ok errors=0"
+    )
+    assert _load().log_line(contract, ["a: x", "b: y"], now) == (
+        "- 2026-12-29T14:44Z HANDOFFCHECK contract=panel-verdict version=1 result=failed errors=2"
+    )
+
+
+def test_a_check_prints_its_log_line_and_appends_it_to_the_log_file(root, capsys, tmp_path):
+    log = tmp_path / "logs" / "handoffs.log"
+    stamp = r"^- \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z HANDOFFCHECK contract=panel-verdict version=1"
+    ok = re.compile(stamp + r" result=ok errors=0$")
+    failed = re.compile(stamp + r" result=failed errors=1$")
+
+    _, _, first = check(root, verdict(), capsys, "--log", str(log))
+    _, _, second = check(root, verdict(member=None), capsys, "--log", str(log))
+
+    assert ok.match(first.strip())
+    assert failed.match(second.strip())
+    assert log.read_text(encoding="utf-8").splitlines() == [first.strip(), second.strip()]
+
+
+def test_a_handoff_of_another_version_is_logged_against_the_contract_it_was_checked_by(root, capsys):
+    _, lines, err = check(root, verdict(version=2), capsys)
+
+    assert lines == ["version: expected 1, got 2"]
+    assert " contract=panel-verdict version=1 result=failed errors=1" in err
+
+
+# -- exit codes -------------------------------------------------------------------------------------
+
+
+def _run(*argv: str, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *argv], cwd=cwd, capture_output=True, text=True, check=False
+    )
+
+
+def test_the_script_exits_0_for_a_valid_handoff_and_1_for_an_invalid_one(root):
+    good = root.parent / "good.json"
+    bad = root.parent / "bad.json"
+    good.write_text(json.dumps(verdict()), encoding="utf-8")
+    bad.write_text(json.dumps(verdict(member=None)), encoding="utf-8")
+
+    ok = _run("--contract", "panel-verdict", str(good), "--root", str(root), cwd=root.parent)
+    failed = _run("--contract", "panel-verdict", str(bad), "--root", str(root), cwd=root.parent)
+
+    assert (ok.returncode, ok.stdout) == (0, "")
+    assert (failed.returncode, failed.stdout) == (1, "member: required field is missing\n")
+
+
+def test_the_script_exits_2_for_an_unknown_contract(root):
+    handoff = root.parent / "handoff.json"
+    handoff.write_text(json.dumps(verdict()), encoding="utf-8")
+
+    result = _run("--contract", "no-such-contract", str(handoff), cwd=root.parent)
+
+    assert result.returncode == 2
+    assert "no-such-contract" in result.stderr
+
+
+def test_the_script_exits_2_for_a_handoff_file_that_is_not_there(root):
+    result = _run("--contract", "panel-verdict", str(root.parent / "none.json"), cwd=root.parent)
+
+    assert result.returncode == 2
+    assert "none.json" in result.stderr
+
+
+def test_the_script_exits_2_with_no_arguments(root):
+    result = _run(cwd=root.parent)
+
+    assert result.returncode == 2
+    assert "usage: validate-handoff.py" in result.stderr
+
+
+# -- the same exits, in this process, so they are measured --------------------------------------------
+
+
+def _main(root: Path, handoff: Path, capsys, *, contract: str = "panel-verdict") -> tuple[int, str, str]:
+    code = _load().main(["--contract", contract, str(handoff), "--root", str(root)])
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+@pytest.mark.parametrize("name", ["no-such-contract", "../escape", "Panel-Verdict"])
+def test_a_contract_that_is_not_there_or_not_a_plain_name_is_a_usage_error(root, capsys, name):
+    handoff = root.parent / "handoff.json"
+    handoff.write_text(json.dumps(verdict()), encoding="utf-8")
+
+    code, out, err = _main(root, handoff, capsys, contract=name)
+
+    assert (code, out) == (2, "")
+    assert err == f"validate-handoff: no such contract: {name}\n"
+
+
+def test_a_contract_that_is_not_valid_json_is_a_usage_error(root, capsys, monkeypatch):
+    contracts = root.parent / "contracts"
+    contracts.mkdir()
+    (contracts / "broken.json").write_text("{", encoding="utf-8")
+    monkeypatch.setattr(_load(), "CONTRACTS_DIR", contracts)
+    handoff = root.parent / "handoff.json"
+    handoff.write_text("{}", encoding="utf-8")
+
+    code, out, err = _main(root, handoff, capsys, contract="broken")
+
+    assert (code, out) == (2, "")
+    assert err.startswith("validate-handoff: contract broken is not valid JSON: ")
+
+
+def test_a_handoff_file_that_cannot_be_read_is_a_usage_error(root, capsys):
+    missing = root.parent / "none.json"
+
+    code, out, err = _main(root, missing, capsys)
+
+    assert (code, out) == (2, "")
+    assert err.startswith(f"validate-handoff: cannot read {missing}: ")
+
+
+def test_a_handoff_that_is_not_text_is_invalid(root, capsys):
+    handoff = root.parent / "handoff.json"
+    handoff.write_bytes(b"\xff\xfe{}")
+
+    code, out, err = _main(root, handoff, capsys)
+
+    assert (code, out) == (1, "$: not UTF-8 text\n")
+    assert "result=failed errors=1" in err
+
+
+def test_a_validator_that_crashes_is_neither_valid_nor_invalid(root, capsys, monkeypatch):
+    def explode(*_):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_load(), "validate", explode)
+    handoff = root.parent / "handoff.json"
+    handoff.write_text(json.dumps(verdict()), encoding="utf-8")
+
+    code, out, err = _main(root, handoff, capsys)
+
+    assert (code, out) == (2, "")
+    assert err == "validate-handoff: crashed: RuntimeError: boom\n"
+
+
+def test_an_evidence_field_of_the_wrong_type_is_an_error(root, capsys):
+    handoff = evidence({"kind": "file", "ref": 7})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: expected string, got integer"]
+
+
+def test_a_path_with_a_null_character_is_a_missing_file_not_a_crash(root, capsys):
+    handoff = evidence({"kind": "file", "ref": "docs/notes\x00.md"})
+
+    assert errors_of(root, handoff, capsys) == ["evidence[0].ref: no such file: docs/notes?.md"]
