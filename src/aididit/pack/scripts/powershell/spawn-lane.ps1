@@ -12,7 +12,14 @@
     -Mode        claude (default): claude -p "<prompt>"
                  claude-remote:    claude --remote-control "<lane>-<link>" "<prompt>"
     -DryRun      print one line "DRY-RUN: <bin> <args...>" and exit 0; creates nothing.
-                 Newlines in the prompt are shown as \n and \r so the line stays single.
+                 What is shown is escaped, so the line stays single and is plain ASCII: a newline is \n, a
+                 carriage return \r, a tab stays, `<`, `>`, the backslash and every character outside
+                 printable ASCII is its code point (\xNN, \uNNNN, \UNNNNNNNN); the same for every value the
+                 config gives (an error, DRY-RUN-ENV). Only the display is escaped: the child gets the real text.
+
+    The config is read as text: LF and CRLF end a line, and a config holding any other line break (VT, FF,
+    FS, GS, RS, NEL, U+2028, U+2029, a lone CR) is malformed: exit 2, a fixed message that echoes none of it.
+    Names and values are compared ordinally, as the bash script does.
 
     The claude binary is $env:AIDIDIT_CLAUDE_BIN if set, else `claude` on PATH. Batch shims
     (.cmd/.bat) are refused: cmd.exe re-parses their arguments, which would let prompt text
@@ -95,7 +102,7 @@ $FloorUnreported = @('_', 'PWD', 'OLDPWD', 'SHLVL', 'PSModulePath')
 $CredentialSuffixRule = 'it ends in _TOKEN, _KEY, _SECRET or _PASSWORD'
 $CredentialNamedRule = 'it is TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOCK or GIT_ASKPASS'
 $NeverExempt = @('GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK', 'GIT_ASKPASS', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')
-$EntryPattern = '^\s+([A-Za-z0-9][A-Za-z0-9._-]*):\s*(.*)$'
+$EntryPattern = '^[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*):[ \t]*(.*)$'
 $EnvKeyPattern = '^[A-Za-z0-9_-]+\.[A-Za-z_][A-Za-z0-9_]*$'
 
 function Stop-WithUsage([string]$Message) {
@@ -109,6 +116,61 @@ function Stop-WithConfigError([string]$Message) {
     exit $ExitUsage
 }
 
+# The text as a diagnostic prints it: printable ASCII only. Text that came from the config or the prompt is shown
+# through this and nowhere raw; a value handed to the child is never changed. Printable ASCII passes, except `<`,
+# `>` and the backslash; a tab passes; LF and CR are `\n` and `\r`; every other character is its code point,
+# `\xNN` below 256, `\uNNNN` below 65536, else `\UNNNNNNNN`, lower-case (a surrogate pair is one character, a lone
+# surrogate its own `\udNNN`). The same rule, character for character, as the bash script's `shown`: stricter than
+# the Python scripts' (a visible accented letter is escaped too), which a diagnostic can afford and which needs no
+# Unicode tables and no console encoding.
+function Format-Shown([string]$Text) {
+    if ($Text -cmatch '^[\x09\x20-\x3b\x3d\x3f-\x5b\x5d-\x7e]*\z') { return $Text }
+    $builder = [System.Text.StringBuilder]::new()
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $code = [int]$Text[$i]
+        if ([char]::IsHighSurrogate($Text[$i]) -and ($i + 1) -lt $Text.Length -and [char]::IsLowSurrogate($Text[$i + 1])) {
+            $code = [char]::ConvertToUtf32($Text[$i], $Text[$i + 1])
+            $i++
+        }
+        if ($code -eq 10) {
+            [void]$builder.Append('\n')
+        } elseif ($code -eq 13) {
+            [void]$builder.Append('\r')
+        } elseif ($code -eq 9 -or ($code -ge 32 -and $code -le 126 -and $code -ne 60 -and $code -ne 62 -and $code -ne 92)) {
+            [void]$builder.Append([char]$code)
+        } elseif ($code -lt 256) {
+            [void]$builder.Append(('\x{0:x2}' -f $code))
+        } elseif ($code -lt 65536) {
+            [void]$builder.Append(('\u{0:x4}' -f $code))
+        } else {
+            [void]$builder.Append(('\U{0:x8}' -f $code))
+        }
+    }
+    return $builder.ToString()
+}
+
+# Ordinal, case-sensitive equality. PowerShell's -ceq, -ccontains and -clike compare as the culture does, which
+# ignores a tag character or a zero-width one: `floor` plus one would be `floor`. Bash compares bytes.
+function Test-Same([string]$Left, [string]$Right) {
+    return [string]::Equals($Left, $Right, [System.StringComparison]::Ordinal)
+}
+
+# Whether the word is one of the items, compared ordinally (or, with -IgnoreCase, ordinally ignoring case).
+function Test-InList([string]$Word, [string[]]$List, [switch]$IgnoreCase) {
+    $comparison = if ($IgnoreCase) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    foreach ($item in $List) {
+        if ([string]::Equals($Word, $item, $comparison)) { return $true }
+    }
+    return $false
+}
+
+# Whether the text holds a line break that is neither LF nor the CR of a CRLF: VT, FF, FS, GS, RS, NEL, U+2028,
+# U+2029 or a lone CR.
+$OtherLineBreak = '[\x0b\x0c\x1c\x1d\x1e\x85' + [char]0x2028 + [char]0x2029 + ']|\r(?!\n)'
+function Test-HasOtherLineBreak([string]$Text) {
+    return $Text -cmatch $OtherLineBreak
+}
+
 # The model map: one row per "key: value" line of the five model sections.
 $ModelRows = [System.Collections.Generic.List[object]]::new()
 
@@ -116,43 +178,47 @@ function Read-ModelMap {
     $path = Join-Path (Get-Location).ProviderPath $ConfigFile
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
     $section = ''
-    foreach ($raw in [System.IO.File]::ReadAllLines($path)) {
+    # Read as text, whole, so that the same line breaks are looked at as in the bash script: LF and CRLF end a
+    # line, and a config holding any other line break is malformed (nothing of it is echoed).
+    $text = [System.IO.File]::ReadAllText($path)
+    if (Test-HasOtherLineBreak $text) { Stop-WithConfigError 'the config holds a line break other than LF or CRLF' }
+    foreach ($raw in ($text -split "`n")) {
         $line = $raw.TrimEnd("`r")
-        if ($line -notmatch '\S' -or $line -match '^\s*#') { continue }
-        if ($line -notmatch '^\s') { $section = ($line -split ':', 2)[0]; continue }
-        if ($ModelSections -cnotcontains $section) { continue }
-        $line = $line -replace '\s#.*$', ''
-        if ($line -notmatch $EntryPattern) {
-            Stop-WithConfigError "unreadable line in ${section}: '$($line.Trim())' (expected 'key: value')"
+        if ($line -cnotmatch '[^ \t]' -or $line -cmatch '^[ \t]*#') { continue }
+        if ($line -cnotmatch '^[ \t]') { $section = ($line -split ':', 2)[0]; continue }
+        if (-not (Test-InList $section $ModelSections)) { continue }
+        $line = $line -creplace '[ \t]#.*$', ''
+        if ($line -cnotmatch $EntryPattern) {
+            Stop-WithConfigError "unreadable line in $(Format-Shown $section): '$(Format-Shown ($line.Trim(' ', "`t")))' (expected 'key: value')"
         }
         $key = $Matches[1]
-        $value = $Matches[2].TrimEnd()
-        if ($value -match '^(["''])(.*)\1$') { $value = $Matches[2] }
+        $value = $Matches[2].TrimEnd(' ', "`t")
+        if ($value -cmatch '^(["''])(.*)\1$') { $value = $Matches[2] }
         switch ($section) {
             'models' {
-                if (@('default', 'suspect') -cnotcontains $key) { Stop-WithConfigError "models: unknown key '$key' (use default or suspect)" }
+                if (-not (Test-InList $key @('default', 'suspect'))) { Stop-WithConfigError "models: unknown key '$key' (use default or suspect)" }
             }
             'link_models' {
-                if ($ValidLinks -cnotcontains $key) { Stop-WithConfigError "link_models: '$key' is not a lane link (one of: $($ValidLinks -join ' '))" }
+                if (-not (Test-InList $key $ValidLinks)) { Stop-WithConfigError "link_models: '$key' is not a lane link (one of: $($ValidLinks -join ' '))" }
             }
             'model_env' {
-                if ($key -notmatch $EnvKeyPattern) { Stop-WithConfigError "model_env: key '$key' must be <model>.<NAME>" }
+                if ($key -cnotmatch $EnvKeyPattern) { Stop-WithConfigError "model_env: key '$key' must be <model>.<NAME>" }
             }
-            { $_ -like 'station_*' } {
-                if ($Stations -cnotcontains $key) {
+            { $_.StartsWith('station_', [System.StringComparison]::Ordinal) } {
+                if (-not (Test-InList $key $Stations)) {
                     Stop-WithConfigError "${section}: '$key' is not a station (one of: $($Stations -join ' '))"
                 }
                 if (-not $value) { Stop-WithConfigError "${section}: station '$key' has no value" }
-                if ($section -ceq 'station_executors' -and $Executors -cnotcontains $value) {
-                    Stop-WithConfigError "station_executors: station '$key' has unknown executor '$value' (one of: $($Executors -join ' '))"
+                if ((Test-Same $section 'station_executors') -and -not (Test-InList $value $Executors)) {
+                    Stop-WithConfigError "station_executors: station '$key' has unknown executor '$(Format-Shown $value)' (one of: $($Executors -join ' '))"
                 }
-                if ($section -ceq 'station_escalation' -and $Escalations -cnotcontains $value) {
-                    Stop-WithConfigError "station_escalation: station '$key' has unknown escalation rule '$value' (one of: $($Escalations -join ' '))"
+                if ((Test-Same $section 'station_escalation') -and -not (Test-InList $value $Escalations)) {
+                    Stop-WithConfigError "station_escalation: station '$key' has unknown escalation rule '$(Format-Shown $value)' (one of: $($Escalations -join ' '))"
                 }
-                if ($section -ceq 'station_needs') {
-                    foreach ($need in (@($value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }))) {
-                        if ($Needs -cnotcontains $need) {
-                            Stop-WithConfigError "station_needs: station '$key' lists unknown need '$need' (use network and token)"
+                if (Test-Same $section 'station_needs') {
+                    foreach ($need in (@($value -split ',' | ForEach-Object { $_.Trim(' ', "`t") } | Where-Object { $_ }))) {
+                        if (-not (Test-InList $need $Needs)) {
+                            Stop-WithConfigError "station_needs: station '$key' lists unknown need '$(Format-Shown $need)' (use network and token)"
                         }
                     }
                 }
@@ -165,20 +231,20 @@ function Read-ModelMap {
 # The value of one row, or an empty string when there is no such row.
 function Get-ModelMapValue([string]$Section, [string]$Key) {
     foreach ($row in $ModelRows) {
-        if ($row.Section -ceq $Section -and $row.Key -ceq $Key) { return $row.Value }
+        if ((Test-Same $row.Section $Section) -and (Test-Same $row.Key $Key)) { return $row.Value }
     }
     return ''
 }
 
 # A comma-separated value as trimmed, non-empty items.
 function Get-ModelList([string]$Section, [string]$Key) {
-    return @((Get-ModelMapValue $Section $Key) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    return @((Get-ModelMapValue $Section $Key) -split ',' | ForEach-Object { $_.Trim(' ', "`t") } | Where-Object { $_ })
 }
 
 function Test-ModelKnown([string]$Model) {
     foreach ($row in $ModelRows) {
-        if (@('model_pins', 'model_bins') -ccontains $row.Section -and $row.Key -ceq $Model) { return $true }
-        if ($row.Section -ceq 'model_env' -and $row.Key.Substring(0, $row.Key.IndexOf('.')) -ceq $Model) { return $true }
+        if ((Test-InList $row.Section @('model_pins', 'model_bins')) -and (Test-Same $row.Key $Model)) { return $true }
+        if ((Test-Same $row.Section 'model_env') -and (Test-Same ($row.Key.Substring(0, $row.Key.IndexOf([char]'.'))) $Model)) { return $true }
     }
     return $false
 }
@@ -188,10 +254,10 @@ function Test-ModelKnown([string]$Model) {
 function Get-StationNeedsText([string]$Station) {
     $network = $false
     $token = $false
-    if ($BuiltInNeedsStations -ccontains $Station) { $network = $true; $token = $true }
+    if (Test-InList $Station $BuiltInNeedsStations) { $network = $true; $token = $true }
     foreach ($need in (Get-ModelList 'station_needs' $Station)) {
-        if ($need -ceq 'network') { $network = $true }
-        if ($need -ceq 'token') { $token = $true }
+        if (Test-Same $need 'network') { $network = $true }
+        if (Test-Same $need 'token') { $token = $true }
     }
     if ($network -and $token) { return 'the network and the token' }
     if ($network) { return 'the network' }
@@ -209,7 +275,7 @@ function Remove-EnvironmentVariable([string]$Name) {
 function Get-CredentialRule([string]$Name) {
     $upper = $Name.ToUpperInvariant()
     if ($upper -cmatch '(_TOKEN|_KEY|_SECRET|_PASSWORD)\z') { return $CredentialSuffixRule }
-    if (@('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'SSH_AUTH_SOCK', 'GIT_ASKPASS') -ccontains $upper) { return $CredentialNamedRule }
+    if (Test-InList $upper @('TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'SSH_AUTH_SOCK', 'GIT_ASKPASS')) { return $CredentialNamedRule }
     return ''
 }
 
@@ -221,22 +287,22 @@ function Test-FloorAliasEnv([string]$Alias) {
     $exempt = ''
     if ($auth) {
         if ($auth -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') {
-            Stop-WithConfigError "model_env_auth: alias '$Alias' must name one variable (letters, digits and _, not starting with a digit)"
+            Stop-WithConfigError "model_env_auth: alias '$(Format-Shown $Alias)' must name one variable (letters, digits and _, not starting with a digit)"
         }
         if (-not (Get-ModelMapValue 'model_bins' $Alias)) {
-            Stop-WithConfigError "model_env_auth: alias '$Alias' has no model_bins entry, so it is not a local model and cannot hold an auth variable"
+            Stop-WithConfigError "model_env_auth: alias '$(Format-Shown $Alias)' has no model_bins entry, so it is not a local model and cannot hold an auth variable"
         }
-        if ($NeverExempt -ccontains $auth.ToUpperInvariant()) {
-            Stop-WithConfigError "model_env_auth: alias '$Alias' cannot exempt $auth (never exempt: $($NeverExempt -join ', '))"
+        if (Test-InList ($auth.ToUpperInvariant()) $NeverExempt) {
+            Stop-WithConfigError "model_env_auth: alias '$(Format-Shown $Alias)' cannot exempt $auth (never exempt: $($NeverExempt -join ', '))"
         }
         $exempt = $auth
     }
     foreach ($row in $ModelRows) {
-        if ($row.Section -ceq 'model_env' -and $row.Key.Substring(0, $row.Key.IndexOf('.')) -ceq $Alias) {
-            $name = $row.Key.Substring($row.Key.IndexOf('.') + 1)
+        if ((Test-Same $row.Section 'model_env') -and (Test-Same ($row.Key.Substring(0, $row.Key.IndexOf([char]'.'))) $Alias)) {
+            $name = $row.Key.Substring($row.Key.IndexOf([char]'.') + 1)
             $rule = Get-CredentialRule $name
-            if ($rule -and $name -cne $exempt) {
-                Stop-WithConfigError "model_env: alias '$Alias' sets $name, a credential name ($rule); a floor child holds no credentials"
+            if ($rule -and -not (Test-Same $name $exempt)) {
+                Stop-WithConfigError "model_env: alias '$(Format-Shown $Alias)' sets $name, a credential name ($rule); a floor child holds no credentials"
             }
         }
     }
@@ -253,13 +319,13 @@ function Get-FloorEnvironment {
     foreach ($name in [System.Environment]::GetEnvironmentVariables().Keys) {
         if ($name -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { continue }
         $upper = $name.ToUpperInvariant()
-        $kept = $allowed -ccontains $upper
+        $kept = Test-InList $upper $allowed
         foreach ($prefix in $FloorPrefixes) {
             if ($upper.StartsWith($prefix.ToUpperInvariant(), [System.StringComparison]::Ordinal)) { $kept = $true }
         }
         if ($kept) {
             [void]$keep.Add($name)
-        } elseif ($unreported -cnotcontains $upper) {
+        } elseif (-not (Test-InList $upper $unreported)) {
             $dropped.Add($name)
         }
     }
@@ -279,10 +345,10 @@ function Test-StationRules {
             if ($escalation) { Stop-WithConfigError "station '$station' has a rule in station_escalation but no executor in station_executors" }
             continue
         }
-        if ($station -ceq 'merge' -and $executor -cne 'inline') {
+        if ((Test-Same $station 'merge') -and -not (Test-Same $executor 'inline')) {
             Stop-WithConfigError "station_executors: station 'merge' cannot be given to the $executor executor: merge cannot be delegated (only inline is allowed)"
         }
-        if ($executor -cne 'floor') {
+        if (-not (Test-Same $executor 'floor')) {
             if ($stationModel) { Stop-WithConfigError "station_models: station '$station' runs on the $executor executor; an alias applies only to the floor executor" }
             if ($escalation) { Stop-WithConfigError "station_escalation: station '$station' runs on the $executor executor; an escalation rule applies only to the floor executor" }
             continue
@@ -292,8 +358,8 @@ function Test-StationRules {
         if (-not $stationModel) { Stop-WithConfigError "station '$station' runs on the floor executor but station_models has no alias for it" }
         if (-not $escalation) { Stop-WithConfigError "station '$station' runs on the floor executor but station_escalation has no rule for it" }
         $linkModel = Get-ModelMapValue 'link_models' $station
-        if ($linkModel -and $linkModel -cne $stationModel) {
-            Stop-WithConfigError "station '$station' has model '$linkModel' in link_models but alias '$stationModel' in station_models; use one"
+        if ($linkModel -and -not (Test-Same $linkModel $stationModel)) {
+            Stop-WithConfigError "station '$station' has model '$(Format-Shown $linkModel)' in link_models but alias '$(Format-Shown $stationModel)' in station_models; use one"
         }
         Test-FloorAliasEnv $stationModel
     }
@@ -315,13 +381,13 @@ function ConvertTo-ArgvToken([string]$Value) {
     return $builder.ToString()
 }
 
-if ($UnexpectedArguments) { Stop-WithUsage "unknown argument: $($UnexpectedArguments -join ' ')" }
+if ($UnexpectedArguments) { Stop-WithUsage "unknown argument: $(Format-Shown ($UnexpectedArguments -join ' '))" }
 if ([string]::IsNullOrEmpty($Lane)) { Stop-WithUsage '-Lane is required' }
 if ([string]::IsNullOrEmpty($Link)) { Stop-WithUsage '-Link is required' }
 if ([string]::IsNullOrEmpty($PromptFile)) { Stop-WithUsage '-PromptFile is required' }
-if ($Lane -cnotmatch $LanePattern) { Stop-WithUsage "invalid lane id '$Lane' (must match ^[a-z0-9][a-z0-9-]{0,62}$)" }
-if ($ValidLinks -cnotcontains $Link) { Stop-WithUsage "invalid link '$Link' (one of: $($ValidLinks -join ' '))" }
-if ($ValidModes -cnotcontains $Mode) { Stop-WithUsage "invalid mode '$Mode' (claude or claude-remote)" }
+if ($Lane -cnotmatch $LanePattern) { Stop-WithUsage "invalid lane id '$(Format-Shown $Lane)' (must match ^[a-z0-9][a-z0-9-]{0,62}$)" }
+if (-not (Test-InList $Link $ValidLinks)) { Stop-WithUsage "invalid link '$(Format-Shown $Link)' (one of: $($ValidLinks -join ' '))" }
+if (-not (Test-InList $Mode $ValidModes)) { Stop-WithUsage "invalid mode '$(Format-Shown $Mode)' (claude or claude-remote)" }
 if (-not (Test-Path -LiteralPath $PromptFile -PathType Leaf)) { Stop-WithUsage "prompt file not found: $PromptFile" }
 
 $promptPath = (Resolve-Path -LiteralPath $PromptFile).ProviderPath
@@ -341,38 +407,38 @@ Test-StationRules
 $executor = Get-ModelMapValue 'station_executors' $Link
 $suspects = Get-ModelList 'models' 'suspect'
 $model = ''
-if ($executor -ceq 'floor') {
+if (Test-Same $executor 'floor') {
     $model = Get-ModelMapValue 'station_models' $Link
-} elseif ($executor -cne 'inline' -and $executor -cne 'subagent') {
+} elseif (-not (Test-Same $executor 'inline') -and -not (Test-Same $executor 'subagent')) {
     $model = Get-ModelMapValue 'link_models' $Link
 }
-if ($executor -ceq 'inline' -or $executor -ceq 'subagent') {
+if ((Test-Same $executor 'inline') -or (Test-Same $executor 'subagent')) {
     $model = ''
 } elseif ($model) {
-    if ($suspects -ccontains $model) {
-        [Console]::Error.WriteLine("spawn-lane: link '$Link' is assigned model '$model', which is marked suspect in $ConfigFile; clear it (models.suspect) or assign another model")
+    if (Test-InList $model $suspects) {
+        [Console]::Error.WriteLine("spawn-lane: link '$Link' is assigned model '$(Format-Shown $model)', which is marked suspect in $ConfigFile; clear it (models.suspect) or assign another model")
         exit $ExitSuspect
     }
 } else {
-    $model = Get-ModelList 'models' 'default' | Where-Object { $suspects -cnotcontains $_ } | Select-Object -First 1
+    $model = Get-ModelList 'models' 'default' | Where-Object { -not (Test-InList $_ $suspects) } | Select-Object -First 1
 }
 if ($model) {
     if (-not (Test-ModelKnown $model)) {
-        Stop-WithConfigError "model '$model' (used by link '$Link') has no entry in model_pins, model_bins or model_env"
+        Stop-WithConfigError "model '$(Format-Shown $model)' (used by link '$Link') has no entry in model_pins, model_bins or model_env"
     }
     $pin = Get-ModelMapValue 'model_pins' $model
     if ($pin) { foreach ($variable in $PinVariables) { $childEnv.Add("$variable=$pin") } }
     $routedBin = Get-ModelMapValue 'model_bins' $model
     if ($routedBin) { $claudeBin = $routedBin }
     foreach ($row in $ModelRows) {
-        if ($row.Section -ceq 'model_env' -and $row.Key.Substring(0, $row.Key.IndexOf('.')) -ceq $model) {
-            $childEnv.Add("$($row.Key.Substring($row.Key.IndexOf('.') + 1))=$($row.Value)")
+        if ((Test-Same $row.Section 'model_env') -and (Test-Same ($row.Key.Substring(0, $row.Key.IndexOf([char]'.'))) $model)) {
+            $childEnv.Add("$($row.Key.Substring($row.Key.IndexOf([char]'.') + 1))=$($row.Value)")
         }
     }
 }
 
 $escalation = ''
-if ($executor -ceq 'floor') {
+if (Test-Same $executor 'floor') {
     $escalation = Get-ModelMapValue 'station_escalation' $Link
     $childEnv.Add('AIDIDIT_EXECUTOR=floor')
     $childEnv.Add("AIDIDIT_ESCALATE=$escalation")
@@ -382,40 +448,41 @@ if ($executor -ceq 'floor') {
 # caller's environment held and the allowlist does not keep, names only, sorted.
 $floorEnvironment = $null
 $droppedText = '(none)'
-if ($executor -ceq 'floor') {
+if (Test-Same $executor 'floor') {
     $floorEnvironment = Get-FloorEnvironment
     if ($floorEnvironment.Dropped.Count -gt 0) { $droppedText = $floorEnvironment.Dropped -join ',' }
 }
 
-$claudeArgs = if ($Mode -eq 'claude-remote') {
+$claudeArgs = if (Test-Same $Mode 'claude-remote') {
     @('--remote-control', "${Lane}-${Link}", $prompt)
 } else {
     @('-p', $prompt)
 }
 
 if ($DryRun) {
-    $line = "DRY-RUN: $claudeBin " + ($claudeArgs -join ' ')
-    Write-Output $line.Replace("`r", '\r').Replace("`n", '\n')
-    foreach ($pair in $childEnv) { Write-Output "DRY-RUN-ENV: $pair" }
-    if ($executor -ceq 'floor') {
-        Write-Output "DRY-RUN-DROPPED: $droppedText"
-        Write-Output "DRY-RUN-EXECUTOR: floor model=$model escalate=$escalation"
+    # Only the display is escaped: the child gets the real binary, prompt and values.
+    $line = "DRY-RUN: $(Format-Shown $claudeBin) " + (($claudeArgs | ForEach-Object { Format-Shown $_ }) -join ' ')
+    Write-Output $line
+    foreach ($pair in $childEnv) { Write-Output "DRY-RUN-ENV: $(Format-Shown $pair)" }
+    if (Test-Same $executor 'floor') {
+        Write-Output "DRY-RUN-DROPPED: $(Format-Shown $droppedText)"
+        Write-Output "DRY-RUN-EXECUTOR: floor model=$(Format-Shown $model) escalate=$escalation"
     } elseif ($executor) {
         Write-Output "DRY-RUN-EXECUTOR: $executor"
     }
     exit 0
 }
 
-if ($executor -ceq 'inline' -or $executor -ceq 'subagent') {
+if ((Test-Same $executor 'inline') -or (Test-Same $executor 'subagent')) {
     [Console]::Error.WriteLine("spawn-lane: link '$Link' is set to run on the $executor executor in $ConfigFile (station_executors); nothing was started: run it in the calling session")
     exit $ExitNotSpawned
 }
 
 $resolved = Get-Command -Name $claudeBin -CommandType Application -ErrorAction SilentlyContinue |
-    Where-Object { $BatchShimExtensions -notcontains $_.Extension } |
+    Where-Object { -not (Test-InList $_.Extension $BatchShimExtensions -IgnoreCase) } |
     Select-Object -First 1
 if ($null -eq $resolved) {
-    [Console]::Error.WriteLine("spawn-lane: claude binary not found: $claudeBin (set AIDIDIT_CLAUDE_BIN or put claude on PATH; .cmd/.bat shims are refused)")
+    [Console]::Error.WriteLine("spawn-lane: claude binary not found: $(Format-Shown $claudeBin) (set AIDIDIT_CLAUDE_BIN or put claude on PATH; .cmd/.bat shims are refused)")
     exit $ExitNoClaude
 }
 

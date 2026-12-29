@@ -10,7 +10,13 @@
 #   --mode         claude (default): claude -p "<prompt>"
 #                  claude-remote:    claude --remote-control "<lane>-<link>" "<prompt>"
 #   --dry-run      print one line "DRY-RUN: <bin> <args...>" and exit 0; creates nothing.
-#                  Newlines in the prompt are shown as \n and \r so the line stays single.
+#                  What is shown is escaped, so the line stays single and is plain ASCII: a newline is \n, a
+#                  carriage return \r, a tab stays, `<`, `>`, the backslash and every character outside printable
+#                  ASCII is its code point (\xNN, \uNNNN, \UNNNNNNNN); the same for every value the config
+#                  gives (an error, DRY-RUN-ENV). Only the display is escaped: the child gets the real text.
+#
+# The config is read as text: LF and CRLF end a line, and a config holding any other line break (VT, FF, FS, GS, RS,
+# NEL, U+2028, U+2029, a lone CR) is malformed: exit 2, a fixed message that echoes none of it.
 #
 # The claude binary is $AIDIDIT_CLAUDE_BIN if set, else `claude` on PATH.
 #
@@ -73,6 +79,11 @@ readonly CREDENTIAL_NAMED_RULE='it is TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOC
 readonly NEVER_EXEMPT_TEXT='GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_ASKPASS, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN'
 readonly ENTRY_PATTERN='^[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*):[[:space:]]*(.*)$'
 readonly ENV_KEY_PATTERN='^([A-Za-z0-9_-]+)\.([A-Za-z_][A-Za-z0-9_]*)$'
+# Line breaks other than LF and CRLF: VT, FF, FS, GS, RS, NEL, U+2028 and U+2029 (as UTF-8 bytes). A lone CR is
+# found separately. A config that holds one is malformed (the PowerShell script rejects the same set).
+readonly OTHER_LINE_BREAKS=($'\x0b' $'\x0c' $'\x1c' $'\x1d' $'\x1e' $'\xc2\x85' $'\xe2\x80\xa8' $'\xe2\x80\xa9')
+# Text with nothing to escape: printable ASCII but `<`, `>` and the backslash, and tab.
+readonly SHOWN_PLAIN=$'^[]^-~ -;=?-[\t]*$'
 
 usage() {
     printf 'Usage: %s --lane <id> --link <stage> --prompt-file <path> [--mode claude|claude-remote] [--dry-run]\n' \
@@ -90,6 +101,87 @@ fail_config() {
     exit "$EXIT_USAGE"
 }
 
+# shown <text>: the text as a diagnostic prints it, on stdout, as printable ASCII only. Text that came from the
+# config or the prompt is shown through this and nowhere raw; a value handed to the child is never changed.
+# Printable ASCII passes, except `<`, `>` and the backslash; a tab passes; LF and CR are `\n` and `\r`; every
+# other character is its code point, `\xNN` below 256, `\uNNNN` below 65536, else `\UNNNNNNNN`, lower-case. The
+# same rule, character for character, as the PowerShell script's Format-Shown (a stricter rule than the Python
+# scripts', which let a visible accented letter through: a diagnostic can afford it, and ASCII needs no locale).
+# The bytes are decoded as UTF-8 here, by hand, the way .NET does: a byte sequence that is not valid UTF-8
+# shows as the escape of U+FFFD, once for each maximal invalid part (a stray byte, a cut-off sequence, an overlong form, a
+# surrogate, a value past U+10FFFF).
+shown() {
+    local LC_ALL=C
+    local text="$1" out="" i=0 n b code need low high ch k
+    if [[ "$text" =~ $SHOWN_PLAIN ]]; then
+        printf '%s' "$text"
+        return 0
+    fi
+    n=${#text}
+    while [ "$i" -lt "$n" ]; do
+        ch="${text:i:1}"
+        printf -v b '%d' "'$ch"
+        i=$((i + 1))
+        code=$b
+        if [ "$b" -ge 128 ]; then
+            need=0 low=128 high=191
+            if [ "$b" -ge 194 ] && [ "$b" -le 223 ]; then
+                need=1 code=$((b & 31))
+            elif [ "$b" -ge 224 ] && [ "$b" -le 239 ]; then
+                need=2 code=$((b & 15))
+                if [ "$b" -eq 224 ]; then low=160; fi
+                if [ "$b" -eq 237 ]; then high=159; fi
+            elif [ "$b" -ge 240 ] && [ "$b" -le 244 ]; then
+                need=3 code=$((b & 7))
+                if [ "$b" -eq 240 ]; then low=144; fi
+                if [ "$b" -eq 244 ]; then high=143; fi
+            fi
+            if [ "$need" -eq 0 ]; then
+                code=65533
+            else
+                for ((k = 0; k < need; k++)); do
+                    if [ "$i" -ge "$n" ]; then code=65533; break; fi
+                    printf -v b '%d' "'${text:i:1}"
+                    if [ "$b" -lt "$low" ] || [ "$b" -gt "$high" ]; then code=65533; break; fi
+                    low=128 high=191
+                    code=$((code << 6 | (b & 63)))
+                    i=$((i + 1))
+                done
+            fi
+        fi
+        if [ "$code" -eq 10 ]; then
+            out+='\n'
+        elif [ "$code" -eq 13 ]; then
+            out+='\r'
+        elif [ "$code" -eq 9 ] || { [ "$code" -ge 32 ] && [ "$code" -le 126 ] && [ "$code" -ne 60 ] &&
+            [ "$code" -ne 62 ] && [ "$code" -ne 92 ]; }; then
+            out+="$ch"
+        elif [ "$code" -lt 256 ]; then
+            printf -v ch '\\x%02x' "$code"
+            out+="$ch"
+        elif [ "$code" -lt 65536 ]; then
+            printf -v ch '\\u%04x' "$code"
+            out+="$ch"
+        else
+            printf -v ch '\\U%08x' "$code"
+            out+="$ch"
+        fi
+    done
+    printf '%s' "$out"
+}
+
+# config_has_other_line_break <text>: success when the text holds a line break that is neither LF nor the CR of
+# a CRLF. The text is read as bytes.
+config_has_other_line_break() {
+    local LC_ALL=C
+    local text="$1" separator
+    for separator in "${OTHER_LINE_BREAKS[@]}"; do
+        if [[ "$text" == *"$separator"* ]]; then return 0; fi
+    done
+    text="${text//$'\r\n'/}"
+    [[ "$text" == *$'\r'* ]]
+}
+
 # in_list <word> <items...>: success when the word is one of the items.
 in_list() {
     local word="$1" item
@@ -105,7 +197,15 @@ cfg_section=() cfg_key=() cfg_value=()
 
 load_model_map() {
     [ -f "$CONFIG_FILE" ] || return 0
-    local line section="" key value model name known_link candidate need
+    local LC_ALL=C
+    local line section="" key value model name known_link candidate need text
+    # Read as text, whole, so that the same line breaks are looked at as in the PowerShell script: LF and CRLF
+    # end a line, and a config holding any other line break is malformed (nothing of it is echoed).
+    text="$(cat -- "$CONFIG_FILE"; printf x)"
+    text="${text%x}"
+    if config_has_other_line_break "$text"; then
+        fail_config "the config holds a line break other than LF or CRLF"
+    fi
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         if [[ ! "$line" =~ [^[:space:]] ]] || [[ "$line" =~ ^[[:space:]]*# ]]; then continue; fi
@@ -121,7 +221,8 @@ load_model_map() {
         line="${line%%[[:space:]]#*}"
         if [[ ! "$line" =~ $ENTRY_PATTERN ]]; then
             line="${line#"${line%%[![:space:]]*}"}"
-            fail_config "unreadable line in $section: '$line' (expected 'key: value')"
+            line="${line%"${line##*[![:space:]]}"}"
+            fail_config "unreadable line in $(shown "$section"): '$(shown "$line")' (expected 'key: value')"
         fi
         key="${BASH_REMATCH[1]}"
         value="${BASH_REMATCH[2]}"
@@ -153,16 +254,16 @@ load_model_map() {
                 case "$section" in
                     station_executors)
                         in_list "$value" "${EXECUTORS[@]}" ||
-                            fail_config "station_executors: station '$key' has unknown executor '$value' (one of: ${EXECUTORS[*]})"
+                            fail_config "station_executors: station '$key' has unknown executor '$(shown "$value")' (one of: ${EXECUTORS[*]})"
                         ;;
                     station_escalation)
                         in_list "$value" "${ESCALATIONS[@]}" ||
-                            fail_config "station_escalation: station '$key' has unknown escalation rule '$value' (one of: ${ESCALATIONS[*]})"
+                            fail_config "station_escalation: station '$key' has unknown escalation rule '$(shown "$value")' (one of: ${ESCALATIONS[*]})"
                         ;;
                     station_needs)
                         while IFS= read -r need; do
                             in_list "$need" "${NEEDS[@]}" ||
-                                fail_config "station_needs: station '$key' lists unknown need '$need' (use network and token)"
+                                fail_config "station_needs: station '$key' lists unknown need '$(shown "$need")' (use network and token)"
                         done < <(list_items "$value")
                         ;;
                 esac
@@ -171,7 +272,7 @@ load_model_map() {
         cfg_section+=("$section")
         cfg_key+=("$key")
         cfg_value+=("$value")
-    done <"$CONFIG_FILE"
+    done <<<"$text"
 }
 
 # model_map_get <section> <key>: the value on stdout, nothing when there is no such row.
@@ -261,13 +362,13 @@ check_floor_alias_env() {
     auth="$(model_map_get model_env_auth "$alias")"
     if [ -n "$auth" ]; then
         [[ "$auth" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
-            fail_config "model_env_auth: alias '$alias' must name one variable (letters, digits and _, not starting with a digit)"
+            fail_config "model_env_auth: alias '$(shown "$alias")' must name one variable (letters, digits and _, not starting with a digit)"
         [ -n "$(model_map_get model_bins "$alias")" ] ||
-            fail_config "model_env_auth: alias '$alias' has no model_bins entry, so it is not a local model and cannot hold an auth variable"
+            fail_config "model_env_auth: alias '$(shown "$alias")' has no model_bins entry, so it is not a local model and cannot hold an auth variable"
         upper="$(printf '%s' "$auth" | LC_ALL=C tr 'a-z' 'A-Z')"
         case "$upper" in
             GH_TOKEN|GITHUB_TOKEN|SSH_AUTH_SOCK|GIT_ASKPASS|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN)
-                fail_config "model_env_auth: alias '$alias' cannot exempt $auth (never exempt: $NEVER_EXEMPT_TEXT)"
+                fail_config "model_env_auth: alias '$(shown "$alias")' cannot exempt $auth (never exempt: $NEVER_EXEMPT_TEXT)"
                 ;;
         esac
         exempt="$auth"
@@ -277,7 +378,7 @@ check_floor_alias_env() {
             name="${cfg_key[i]#*.}"
             rule="$(credential_rule "$name")"
             if [ -n "$rule" ] && [ "$name" != "$exempt" ]; then
-                fail_config "model_env: alias '$alias' sets $name, a credential name ($rule); a floor child holds no credentials"
+                fail_config "model_env: alias '$(shown "$alias")' sets $name, a credential name ($rule); a floor child holds no credentials"
             fi
         fi
     done
@@ -337,7 +438,7 @@ validate_stations() {
             fail_config "station '$station' runs on the floor executor but station_escalation has no rule for it"
         if [ -n "$(model_map_get link_models "$station")" ] &&
             [ "$(model_map_get link_models "$station")" != "$station_model" ]; then
-            fail_config "station '$station' has model '$(model_map_get link_models "$station")' in link_models but alias '$station_model' in station_models; use one"
+            fail_config "station '$station' has model '$(shown "$(model_map_get link_models "$station")")' in link_models but alias '$(shown "$station_model")' in station_models; use one"
         fi
         check_floor_alias_env "$station_model"
     done
@@ -359,24 +460,24 @@ while [ "$#" -gt 0 ]; do
             ;;
         --dry-run) dry_run=1; shift ;;
         -h|--help) usage; exit 0 ;;
-        *) fail_usage "unknown argument: $1" ;;
+        *) fail_usage "unknown argument: $(shown "$1")" ;;
     esac
 done
 
 [ -n "$lane" ] || fail_usage "--lane is required"
 [ -n "$link" ] || fail_usage "--link is required"
 [ -n "$prompt_file" ] || fail_usage "--prompt-file is required"
-[[ "$lane" =~ $LANE_PATTERN ]] || fail_usage "invalid lane id '$lane' (must match ^[a-z0-9][a-z0-9-]{0,62}\$)"
+[[ "$lane" =~ $LANE_PATTERN ]] || fail_usage "invalid lane id '$(shown "$lane")' (must match ^[a-z0-9][a-z0-9-]{0,62}\$)"
 
 link_is_valid=0
 for valid_link in "${VALID_LINKS[@]}"; do
     if [ "$link" = "$valid_link" ]; then link_is_valid=1; fi
 done
-[ "$link_is_valid" -eq 1 ] || fail_usage "invalid link '$link' (one of: ${VALID_LINKS[*]})"
+[ "$link_is_valid" -eq 1 ] || fail_usage "invalid link '$(shown "$link")' (one of: ${VALID_LINKS[*]})"
 
 case "$mode" in
     claude|claude-remote) ;;
-    *) fail_usage "invalid mode '$mode' (claude or claude-remote)" ;;
+    *) fail_usage "invalid mode '$(shown "$mode")' (claude or claude-remote)" ;;
 esac
 
 if [ ! -f "$prompt_file" ] || [ ! -r "$prompt_file" ]; then
@@ -409,7 +510,7 @@ if [ "$executor" = "inline" ] || [ "$executor" = "subagent" ]; then
 elif [ -n "$model" ]; then
     if model_is_suspect "$model"; then
         printf "spawn-lane: link '%s' is assigned model '%s', which is marked suspect in %s; clear it (models.suspect) or assign another model\n" \
-            "$link" "$model" "$CONFIG_FILE" >&2
+            "$link" "$(shown "$model")" "$CONFIG_FILE" >&2
         exit "$EXIT_SUSPECT"
     fi
 else
@@ -419,7 +520,7 @@ else
 fi
 if [ -n "$model" ]; then
     model_is_known "$model" ||
-        fail_config "model '$model' (used by link '$link') has no entry in model_pins, model_bins or model_env"
+        fail_config "model '$(shown "$model")' (used by link '$link') has no entry in model_pins, model_bins or model_env"
     pin="$(model_map_get model_pins "$model")"
     if [ -n "$pin" ]; then
         for pin_variable in "${PIN_VARIABLES[@]}"; do child_env+=("$pin_variable=$pin"); done
@@ -458,19 +559,19 @@ else
 fi
 
 if [ "$dry_run" -eq 1 ]; then
-    display="DRY-RUN: $claude_bin"
+    # Only the display is escaped: the child gets the real binary, prompt and values.
+    display="DRY-RUN: $(shown "$claude_bin")"
     for arg in "${claude_args[@]}"; do
-        display+=" $arg"
+        display+=" $(shown "$arg")"
     done
-    display="${display//$'\r'/\\r}"
-    printf '%s\n' "${display//$'\n'/\\n}"
+    printf '%s\n' "$display"
     for pair in ${child_env[@]+"${child_env[@]}"}; do
-        printf 'DRY-RUN-ENV: %s\n' "$pair"
+        printf 'DRY-RUN-ENV: %s\n' "$(shown "$pair")"
     done
     case "$executor" in
         floor)
-            printf 'DRY-RUN-DROPPED: %s\n' "$dropped_text"
-            printf 'DRY-RUN-EXECUTOR: floor model=%s escalate=%s\n' "$model" "$escalation"
+            printf 'DRY-RUN-DROPPED: %s\n' "$(shown "$dropped_text")"
+            printf 'DRY-RUN-EXECUTOR: floor model=%s escalate=%s\n' "$(shown "$model")" "$escalation"
             ;;
         inline|subagent) printf 'DRY-RUN-EXECUTOR: %s\n' "$executor" ;;
     esac
@@ -488,7 +589,7 @@ if [ "$bin_is_explicit" -eq 1 ] && [ -f "$claude_bin" ] && [ -x "$claude_bin" ];
 elif resolved_bin="$(command -v -- "$claude_bin" 2>/dev/null)" && [ -n "$resolved_bin" ]; then
     :
 else
-    printf 'spawn-lane: claude binary not found: %s (set AIDIDIT_CLAUDE_BIN or put claude on PATH)\n' "$claude_bin" >&2
+    printf 'spawn-lane: claude binary not found: %s (set AIDIDIT_CLAUDE_BIN or put claude on PATH)\n' "$(shown "$claude_bin")" >&2
     exit "$EXIT_NO_CLAUDE"
 fi
 

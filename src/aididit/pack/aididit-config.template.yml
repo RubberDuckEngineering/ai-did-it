@@ -29,6 +29,8 @@ lanes:
 # changed). With none of these sections a link runs exactly as before: `$AIDIDIT_CLAUDE_BIN` or `claude`.
 # Each section is flat `key: value` lines. The names below are placeholders: use your own model names.
 # A model name is any run of A-Z a-z 0-9 _ - and must not contain a dot.
+# The file's line breaks are LF or CRLF only: a config holding any other (U+2028, a lone CR, a vertical tab...)
+# is malformed, and the spawn scripts stop with exit 2 without echoing it.
 #
 # models:
 #   # The model a link with no assignment runs on: the first non-suspect name in this list.
