@@ -35,7 +35,8 @@ def fake_child(path: Path, capture: Path) -> Path:
     path.write_text(
         "#!/usr/bin/env bash\n"
         f'out="{capture.as_posix()}"\n'
-        '{ printf "BIN=%s\\n" "$0"; for a in "$@"; do printf "ARG=%s\\n" "$a"; done; env | LC_ALL=C sort; } > "$out.tmp"\n'
+        '{ printf "BIN=%s\\n" "$0"; for a in "$@"; do printf "ARG=%s\\n" "$a"; done; '
+        'env | LC_ALL=C sort; } > "$out.tmp"\n'
         'mv "$out.tmp" "$out"\n'
         # Linger briefly, as a real agent does: a child that exits at once can make PowerShell's
         # Start-Process fail with a broken pipe while it wires up the redirected streams.
@@ -64,8 +65,15 @@ def child(project: Path) -> tuple[Path, Path]:
     return fake_child(project / "fake-child", capture), capture
 
 
-def run(shell, flags, project: Path, bin_path: Path | None, *extra: str, link="draft", lane="lane-a", env=None):
-    environment = {"PATH": os.environ["PATH"], "HOME": str(project / "dir-a"), "LANG": "C.UTF-8", **(env or {})}
+def run(
+    shell, flags, project: Path, bin_path: Path | None, *extra: str, link="draft", lane="lane-a", env=None
+):
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(project / "dir-a"),
+        "LANG": "C.UTF-8",
+        **(env or {}),
+    }
     if bin_path is not None:
         environment["AIDIDIT_CLAUDE_BIN"] = str(bin_path)
     return subprocess.run(
@@ -137,7 +145,9 @@ model_env:
 @SPAWN_ONLY
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
 @pytest.mark.parametrize("with_config", [False, True], ids=["no-config", "config-without-a-map"])
-def test_without_a_map_the_command_line_and_environment_are_the_golden(shell, flags, project, child, with_config):
+def test_without_a_map_the_command_line_and_environment_are_the_golden(
+    shell, flags, project, child, with_config
+):
     if with_config:
         write_config(project, "board:\n  provider: markdown\nlanes:\n  runner: claude\n  max_parallel: 3\n")
     id_ = "bash" if shell is _bash else "pwsh"
@@ -245,7 +255,8 @@ def test_a_changed_assignment_applies_to_the_next_link(shell, flags, project, ch
 def test_a_suspect_model_is_skipped_when_the_default_is_chosen(shell, flags, project, child):
     write_config(
         project,
-        "models:\n  default: model-b, model-a\n  suspect: model-b\nmodel_pins:\n  model-a: pin-a\n  model-b: pin-b\n",
+        "models:\n  default: model-b, model-a\n  suspect: model-b\n"
+        "model_pins:\n  model-a: pin-a\n  model-b: pin-b\n",
     )
 
     lines = spawn(shell, flags, project, child, link="tidy")
@@ -254,7 +265,9 @@ def test_a_suspect_model_is_skipped_when_the_default_is_chosen(shell, flags, pro
 
 
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
-def test_an_explicit_assignment_to_a_suspect_model_fails_loudly_and_starts_nothing(shell, flags, project, child):
+def test_an_explicit_assignment_to_a_suspect_model_fails_loudly_and_starts_nothing(
+    shell, flags, project, child
+):
     write_config(
         project,
         "models:\n  suspect: model-b\nlink_models:\n  draft: model-b\nmodel_pins:\n  model-b: pin-b\n",
@@ -272,10 +285,15 @@ def test_an_explicit_assignment_to_a_suspect_model_fails_loudly_and_starts_nothi
 @SPAWN_ONLY
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
 def test_clearing_the_suspect_flag_lets_the_assignment_work(shell, flags, project, child):
-    write_config(project, "models:\n  suspect: model-b\nlink_models:\n  draft: model-b\nmodel_pins:\n  model-b: pin-b\n")
+    write_config(
+        project,
+        "models:\n  suspect: model-b\nlink_models:\n  draft: model-b\nmodel_pins:\n  model-b: pin-b\n",
+    )
     assert run(shell, flags, project, child[0], link="draft").returncode == 4
 
-    write_config(project, "models:\n  suspect: \nlink_models:\n  draft: model-b\nmodel_pins:\n  model-b: pin-b\n")
+    write_config(
+        project, "models:\n  suspect: \nlink_models:\n  draft: model-b\nmodel_pins:\n  model-b: pin-b\n"
+    )
     lines = spawn(shell, flags, project, child, link="draft")
 
     assert env_of(lines)["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "pin-b"
