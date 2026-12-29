@@ -874,3 +874,7 @@ def test_the_real_branch_name_not_the_shown_one_is_what_git_is_asked_for(world, 
         assert wanted in arguments, "git is asked for the branch by its real name, byte for byte"
     assert not [part for part in arguments if "\\U000e" in part or "\\x3c" in part]
     assert f"LANE AID-4-{TAGS_SHOWN}{x_escape(0x3C)}b{x_escape(0x3E)} " in capsys.readouterr().out
+
+
+def test_a_branch_name_of_more_than_500_characters_is_shown_cut_and_marked(rebuild):
+    assert rebuild._describe("CRASH", "k" * 600, {}, "abc1234") == "CRASH " + "k" * 500 + "...[cut]"
