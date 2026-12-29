@@ -1,0 +1,23 @@
+{
+  "name": "panel-verdict",
+  "version": 1,
+  "description": "One practitioner panel member's return: the verdict, how sure, the reasoning, and the evidence a script can check.",
+  "unknown": "unknown",
+  "fields": {
+    "contract": {"type": "string", "required": true, "const": "@name"},
+    "version": {"type": "integer", "required": true, "const": "@version"},
+    "member": {"type": "string", "required": true, "nonempty": true},
+    "verdict": {"type": "string", "required": true, "pattern": "^([A-Z]|ABSTAIN)$", "unknown": true},
+    "confidence": {"type": "string", "required": true, "enum": ["high", "medium", "low"], "unknown": true},
+    "reasoning": {"type": "string", "required": true, "nonempty": true},
+    "evidence": {"type": "list"}
+  },
+  "evidence": {
+    "needed_when": {"field": "verdict", "pattern": "^[A-Z]$"},
+    "kinds": {
+      "file": ["ref"],
+      "test": ["ref"],
+      "quote": ["ref", "text"]
+    }
+  }
+}
