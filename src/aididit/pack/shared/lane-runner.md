@@ -68,14 +68,28 @@ Run from the project root (the primary checkout that holds `.specify/aididit/`),
 
 The claude binary is `$AIDIDIT_CLAUDE_BIN` if set, otherwise `claude` on `PATH`. On Windows the PowerShell script refuses `.cmd` and `.bat` shims, because `cmd.exe` would re-parse the prompt as shell syntax; point `AIDIDIT_CLAUDE_BIN` at the native executable.
 
+**Per-link models (optional).** The config can give each link its own model, pinned to a version, and mark a model suspect. Both scripts read `.specify/extensions/aididit/aididit-config.yml` at the start of every link, so an edit applies to the next link and no stage file changes. The sections are flat `key: value` lines (see the commented example in `aididit-config.template.yml`):
+
+| Key | Meaning |
+|---|---|
+| `models.default` | Comma-separated names, in order. A link with no assignment runs on the first one that is not suspect. |
+| `models.suspect` | Comma-separated names never chosen by default. A link assigned one of them stops with exit 4 and the model's name until you remove it from the list. |
+| `link_models.<link>` | The model this link runs on (`ideate`, `draft`, `iterate`, `deliver`, `investigate`, `tidy`). |
+| `model_pins.<model>` | For a Claude model, the version it runs at: set as `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL` for that link only. A newer version is never used until you change the pin. |
+| `model_bins.<model>` | For a local model, the binary or alias to run in place of `AIDIDIT_CLAUDE_BIN`, passed through as given. |
+| `model_env.<model>.<NAME>` | Extra environment variable `NAME` for that model's links, passed through as given. |
+
+Order of choice: the link's own assignment, then the first non-suspect default, then `AIDIDIT_CLAUDE_BIN`, then `claude` on `PATH`. A link the map does not cover, and a project with no map, start exactly as before with nothing added to the environment. A model used by a link needs at least one entry in `model_pins`, `model_bins` or `model_env`. A line in these sections that is not `key: value`, a `link_models` key that is not a link, an unknown model, or a `model_env` key without a model and a name stops the start with exit 2 and says which; the scripts never fall back silently. A dry run prints one extra `DRY-RUN-ENV: NAME=value` line per variable it would add.
+
 **Output and exit codes** (both scripts):
 
 | Result | stdout | Exit |
 |---|---|---|
 | Started | `SPAWNED lane=<lane> link=<link> pid=<pid> log=<path>` | 0 |
 | `--dry-run` / `-DryRun` | `DRY-RUN: <bin> <args...>` (newlines in the prompt shown as `\n`); nothing created | 0 |
-| Bad arguments, invalid lane id or link, missing or empty prompt file, prompt too long | message on stderr | 2 |
+| Bad arguments, invalid lane id or link, missing or empty prompt file, prompt too long, malformed model map | message on stderr | 2 |
 | Claude binary not found | message on stderr | 3 |
+| The link is assigned a model marked suspect | message naming the model on stderr; nothing started | 4 |
 
 **Verify the start.** Record the pid from the `SPAWNED` line in `ledger.md`. A few seconds later, check the process is still alive (`kill -0 <pid>` or `Get-Process -Id <pid>`) and check again in a later step. A process that has already exited means the link failed: read the log.
 
@@ -108,6 +122,7 @@ To stop a link, end its process by the pid recorded in `ledger.md` and append a 
 |---|---|
 | Exit 2 | Fix the arguments or the prompt file; nothing was started |
 | Exit 3 | Install Claude Code or set `AIDIDIT_CLAUDE_BIN`; or switch `lanes.runner` to `inline` |
+| Exit 4 | The link's model is marked suspect: assign another model, or remove the name from `models.suspect` once cleared |
 | Process exits within seconds | Read `<link>.log` (and `<link>.err.log`); fix and restart from the same prompt file |
 | Cannot start any session | Report the prompt file path so the human can run it by hand; mark the lane `MANUAL` in its ledger |
 
