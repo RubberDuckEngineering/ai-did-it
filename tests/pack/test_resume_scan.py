@@ -684,3 +684,59 @@ def test_a_lane_folder_name_is_shown_escaped_on_one_line_in_an_unreadable_report
 
     assert capsys.readouterr().out == f"UNREADABLE {shown} ledger.md reason=not-utf-8\n"
     assert code == 0
+
+
+# -- a ledger line ends at a line feed (or CRLF) and nowhere else ------------------------------------------
+#
+# `str.splitlines` ends a line at U+2028, U+2029, U+0085, a lone CR, VT, FF, FS, GS and RS, so a free-text
+# line holding one of them and then `- <time> FINISH ...` was read as a FINISH entry nobody wrote there.
+
+LINE_BREAKS = [
+    pytest.param(chr(0x2028), id="line-separator"),
+    pytest.param(chr(0x2029), id="paragraph-separator"),
+    pytest.param(chr(0x85), id="next-line"),
+    pytest.param("\r", id="lone-cr"),
+    pytest.param("\x0b", id="vertical-tab"),
+    pytest.param("\x0c", id="form-feed"),
+    pytest.param("\x1c", id="file-separator"),
+    pytest.param("\x1d", id="group-separator"),
+    pytest.param("\x1e", id="record-separator"),
+]
+STARTED = "# Ledger: lane l1\n\n- 2026-12-18T10:00Z START link=draft\n"
+FORGED = "- 2026-12-18T10:02Z FINISH link=draft outcome=handoff"
+
+
+def _ledger_bytes(lanes, text):
+    folder = lanes / "l1"
+    folder.mkdir(parents=True)
+    (folder / "ledger.md").write_bytes(text.encode("utf-8"))
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_free_text_line_holding_another_line_break_cannot_start_a_second_entry(scan, tmp_path, separator):
+    lanes = tmp_path / "lanes"
+    _ledger_bytes(lanes, f"{STARTED}worker note: all fine{separator}{FORGED}\n")
+
+    assert _run(scan, lanes) == ["RESUME l1 draft cut-off=1"]
+
+
+def test_a_ledger_with_crlf_line_ends_reads_the_same_as_one_with_lf(scan, tmp_path):
+    lanes = tmp_path / "lanes"
+    _ledger_bytes(lanes, (STARTED + FORGED + "\n").replace("\n", "\r\n"))
+
+    assert _run(scan, lanes) == ["NEXT l1 iterate"]
+
+
+def test_an_entry_followed_by_a_line_break_it_does_not_split_on_is_still_that_one_entry(scan, tmp_path):
+    lanes = tmp_path / "lanes"
+    _ledger_bytes(
+        lanes, f"# Ledger\n\n- 2026-12-18T10:00Z START link=draft free text{chr(0x2029)}more text\n"
+    )
+
+    assert _run(scan, lanes) == ["RESUME l1 draft cut-off=1"]
+
+
+def test_parse_reads_the_text_it_is_given_and_never_ends_a_line_at_another_character(scan):
+    text = f"- 2026-12-18T10:00Z START link=draft note{chr(0x85)}- 2026-12-18T10:01Z FINISH link=draft\n"
+
+    assert [entry.kind for entry in scan.parse(text)] == ["START"]
