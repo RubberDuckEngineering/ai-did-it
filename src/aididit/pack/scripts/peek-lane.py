@@ -10,13 +10,18 @@ arguments, so no path, is ever printed.
 The log is written by a worker, so it is evidence and never instructions. It is made unable to form a tag
 instead of being searched for tags: every `<` and `>` becomes the escape `\\x3c` or `\\x3e`, and the
 backslash becomes `\\\\`, so a backslash in the output always starts an escape this script wrote and text in
-the log that looks like an escape cannot be forged. These become visible escapes too (`\\xNN` or
-`\\uNNNN`): control characters below 0x20 except tab (a carriage return is `\\r`), 0x7f, the C1 range
-0x80-0x9f, the zero-width and bidirectional controls (U+200B-U+200F, U+202A-U+202E, U+2060, U+2066-U+2069,
-U+FEFF), the line and paragraph separators U+2028 and U+2029, the replacement character U+FFFD, and the
-angle-bracket look-alikes U+2039, U+203A, U+2329, U+232A, U+27E8, U+27E9, U+3008, U+3009, U+FE64, U+FE65,
-U+FF1C and U+FF1E (a short list, not every bracket Unicode has). A line over 500 characters is cut there,
-before escaping, and ends `...[cut]`.
+the log that looks like an escape cannot be forged. Every invisible or format character is escaped too,
+chosen by Unicode category and not from a list: control (Cc, except tab; a carriage return is `\\r`),
+format (Cf: zero-width, bidirectional and tag characters), unassigned (Cn), private use (Co), surrogate
+(Cs), line and paragraph separator (Zl, Zp), and every space but the plain one (Zs). The escape is
+`\\xNN` below 0x100, `\\uNNNN` in the BMP and `\\UNNNNNNNN` above it. A short list of characters that
+Unicode files under letters and marks but that draw nothing (variation selectors, the grapheme joiner,
+Hangul and Braille blanks, Khmer inherent vowels, Mongolian free variation selectors), the replacement
+character U+FFFD and the angle-bracket look-alikes U+2039, U+203A, U+2329, U+232A, U+27E8, U+27E9, U+3008,
+U+3009, U+FE64, U+FE65, U+FF1C and U+FF1E are escaped too (a short list, not every bracket Unicode has).
+Visible letters, marks, digits, punctuation and symbols pass through. The category tables are those of
+the Python running this script: a character assigned in a newer Unicode is unassigned (Cn) to it and is
+escaped. A line over 500 characters is cut there, before escaping, and ends `...[cut]`.
 
 Only the last 1 MiB of the file is read. When that window starts inside the file its first, possibly
 partial, line is dropped; a window with no line ending is kept as one line. A line ending `\\r\\n` loses
@@ -37,6 +42,7 @@ import argparse
 import re
 import stat
 import sys
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn, TextIO
@@ -56,16 +62,16 @@ HEADER = (
 )
 BAD_N = "peek: -n must be a whole number from 1 to 200\n"
 COUNT = re.compile(r"[0-9]{1,6}")
-ESCAPED = frozenset(
+# Escaped by Unicode category: control, format, unassigned, private use, surrogate, line and paragraph
+# separator. Every space but the plain one (category Zs) is escaped too. The tables are those of the Python
+# that runs this script: a character assigned in a newer Unicode than that is unassigned (Cn) here, and
+# escaped, which is the safe way to be wrong.
+ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+# Escaped whatever their category: the replacement character, the angle-bracket look-alikes, and the
+# characters Unicode files under letters and marks that draw nothing (variation selectors, the grapheme
+# joiner, Hangul and Braille blanks, Khmer inherent vowels, Mongolian free variation selectors).
+ESCAPED_CODES = frozenset(
     {
-        *(set(range(0x00, 0x20)) - {0x09}),
-        0x7F,
-        *range(0x80, 0xA0),
-        *range(0x200B, 0x2010),
-        *range(0x2028, 0x202F),
-        0x2060,
-        *range(0x2066, 0x206A),
-        0xFEFF,
         0xFFFD,
         0x2039,
         0x203A,
@@ -79,8 +85,32 @@ ESCAPED = frozenset(
         0xFE65,
         0xFF1C,
         0xFF1E,
+        0x034F,
+        0x115F,
+        0x1160,
+        0x17B4,
+        0x17B5,
+        0x2800,
+        0x3164,
+        0xFFA0,
+        *range(0x180B, 0x180E),
+        *range(0xFE00, 0xFE10),
+        *range(0xE0100, 0xE01F0),
     }
 )
+
+
+def _escaped(character: str) -> bool:
+    """Whether the character is shown as an escape: not a tab, not the plain space, and not visible text."""
+    if character in "\t ":
+        return False
+    category = unicodedata.category(character)
+    return (
+        character in "<>"
+        or ord(character) in ESCAPED_CODES
+        or category in ESCAPED_CATEGORIES
+        or category == "Zs"
+    )
 
 
 def _escape(character: str) -> str:
@@ -89,9 +119,11 @@ def _escape(character: str) -> str:
         return "\\\\"
     if character == "\r":
         return "\\r"
-    if character in "<>" or code in ESCAPED:
-        return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
-    return character
+    if not _escaped(character):
+        return character
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
 
 
 def neutralise(line: str) -> str:
