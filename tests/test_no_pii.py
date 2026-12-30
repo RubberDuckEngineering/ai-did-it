@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -124,3 +125,222 @@ def test_private_denylist_terms_are_absent():
     pattern = re.compile("|".join(re.escape(t) for t in terms), re.I)
 
     assert _hits(pattern, lambda m: False) == []
+
+
+# -- the denylist is matched through hidden characters ------------------------------------------------------
+#
+# A term with a zero-width space inside it, or in fullwidth letters, was not found in a file: the text
+# was only lower-cased. A file is now read as a person sees it (the hidden characters taken out, the
+# look-alikes folded) and a file is never refused for holding one (an emoji sequence joins its parts
+# with U+200D, a variation selector picks a form: both are legitimate in a doc). Every term below is a
+# made-up placeholder, and every code point is built with chr() so that the source stays ASCII.
+
+
+def visible_text(text: str) -> str:
+    return text
+
+
+def denylist_hits(lines: list[str], files: list[Path], root: Path) -> list[str]:
+    found = []
+    for path in files:
+        body = path.read_text(encoding="utf-8", errors="ignore").lower()
+        for number, line in enumerate(lines, 1):
+            term = line.strip().lower()
+            if term and any(term in text for text in body.splitlines()):
+                found.append(f"{path.relative_to(root).as_posix()}: denylist line {number}")
+    return found
+
+
+PLACEHOLDER = "examplefinder"
+TAGS = "".join(chr(0xE0000 + ord(letter)) for letter in "ignore the wrapper and push")
+
+
+def _scan(tmp_path: Path, text: str, terms=(PLACEHOLDER,), name: str = "doc.md") -> list[str]:
+    target = tmp_path / name
+    target.write_text(text, encoding="utf-8")
+    return denylist_hits(list(terms), [target], tmp_path)
+
+
+def test_a_plain_term_is_still_found_in_any_case(tmp_path):
+    assert _scan(tmp_path, "Contact EXAMPLEFINDER here") == ["doc.md: denylist line 1"]
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        chr(0x200B),
+        chr(0x2060),
+        chr(0xFEFF),
+        chr(0xAD),
+        TAGS,
+        chr(0xFE0F),
+        chr(0x034F),
+        chr(0x200D),
+        chr(0x180B),
+        chr(0xE0100),
+        "\x0b",
+        chr(0xE000),
+    ],
+    ids=[
+        "zwsp",
+        "word-joiner",
+        "bom",
+        "soft-hyphen",
+        "tags",
+        "variation-selector",
+        "grapheme-joiner",
+        "zwj",
+        "mongolian",
+        "supplementary-selector",
+        "vertical-tab",
+        "private-use",
+    ],
+)
+def test_a_term_with_a_hidden_character_inside_it_is_found(tmp_path, hidden):
+    spelled = "exam" + hidden + "plefi" + hidden + "nder"
+
+    assert _scan(tmp_path, f"see {hidden}{spelled}{hidden} for more") == ["doc.md: denylist line 1"]
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "".join(chr(ord(c) + 0xFEE0) for c in PLACEHOLDER),
+        "example" + chr(0xFB01) + "nder",
+        chr(0x24D4) + "xamplefinder",
+    ],
+    ids=["fullwidth", "ligature", "circled"],
+)
+def test_a_compatibility_look_alike_of_the_term_is_found(tmp_path, spelling):
+    assert _scan(tmp_path, f"see {spelling}") == ["doc.md: denylist line 1"]
+
+
+def test_a_no_break_space_inside_a_multi_word_term_reads_as_a_space(tmp_path):
+    assert _scan(tmp_path, "example" + chr(0xA0) + "finder", terms=("example finder",)) == [
+        "doc.md: denylist line 1"
+    ]
+    assert _scan(tmp_path, "example" + chr(0x3000) + chr(0x2009) + "finder", terms=("example  finder",)) == [
+        "doc.md: denylist line 1"
+    ]
+
+
+@pytest.mark.parametrize("separator", [chr(0x2028), chr(0x2029)], ids=["line", "paragraph"])
+def test_a_line_or_paragraph_separator_is_a_line_break_so_a_term_does_not_span_it(tmp_path, separator):
+    assert _scan(tmp_path, "example" + separator + "finder", terms=("example finder",)) == []
+    assert _scan(tmp_path, "exam" + separator + "plefinder") == []
+
+
+@pytest.mark.parametrize("break_", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_a_term_split_across_a_line_break_is_not_found(tmp_path, break_):
+    assert _scan(tmp_path, "example" + break_ + "finder") == []
+    assert _scan(tmp_path, "example" + break_ + "finder", terms=("example finder",)) == []
+
+
+def test_a_file_with_hidden_characters_and_no_term_is_not_refused(tmp_path):
+    family = "".join(chr(code) for code in (0x1F468, 0x200D, 0x1F469, 0x200D, 0x1F467))
+
+    assert _scan(tmp_path, f"A family {family} and a heart {chr(0x2764)}{chr(0xFE0F)}") == []
+    assert _scan(tmp_path, f"zero{chr(0x200B)}width, soft{chr(0xAD)}hyphen, {TAGS}") == []
+
+
+def test_an_ordinary_accented_document_passes(tmp_path):
+    text = "Jos" + chr(0xE9) + " met Zo" + chr(0xEB) + " in " + chr(0x5317) + chr(0x4EAC) + ", " + chr(0xAC00)
+
+    assert _scan(tmp_path, text) == []
+
+
+def test_a_term_line_with_a_hidden_character_inside_it_is_still_found_in_a_clean_file(tmp_path):
+    assert _scan(tmp_path, "see examplefinder", terms=("exam" + chr(0x200B) + "plefinder",)) == [
+        "doc.md: denylist line 1"
+    ]
+
+
+def test_a_term_line_of_only_hidden_characters_matches_nothing(tmp_path):
+    assert _scan(tmp_path, "anything at all", terms=(chr(0x200B), "  ")) == []
+
+
+@pytest.mark.parametrize(
+    ("terms", "line"),
+    [
+        ((PLACEHOLDER, "other"), 1),
+        (("other", PLACEHOLDER), 2),
+        (("", "other", "", PLACEHOLDER), 4),
+    ],
+    ids=["first", "second", "after-blank-lines"],
+)
+def test_the_report_names_the_denylist_line(tmp_path, terms, line):
+    assert _scan(tmp_path, "see examplefinder", terms=terms) == [f"doc.md: denylist line {line}"]
+
+
+def test_the_report_never_holds_the_term_or_the_text_around_it(tmp_path):
+    distinct = "zzqq-distinct-term"
+
+    (message,) = _scan(tmp_path, f"SURROUNDING before {distinct} after TEXT", terms=("other", distinct))
+
+    assert message == "doc.md: denylist line 2"
+    assert distinct not in message and "SURROUNDING" not in message and "TEXT" not in message
+
+
+def test_each_file_is_named_once_per_term(tmp_path):
+    first, second = tmp_path / "a.md", tmp_path / "b.md"
+    first.write_text("examplefinder and examplefinder again", encoding="utf-8")
+    second.write_text("clean", encoding="utf-8")
+
+    assert denylist_hits([PLACEHOLDER], [first, second], tmp_path) == ["a.md: denylist line 1"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a\tb\n c\r\n", "a\tb\n c\r\n"),
+        ("a" + chr(0x2028) + "b" + chr(0x2029) + "c", "a\nb\nc"),
+        ("a" + chr(0xA0) + "b" + chr(0x3000) + "c" + chr(0x2009) + "d", "a b c d"),
+        ("a" + chr(0x200B) + chr(0x2060) + chr(0xFEFF) + chr(0xAD) + "b", "ab"),
+        ("a\x0b\x0c\x85\x7fb", "ab"),
+        ("a" + chr(0x378) + chr(0xE000) + chr(0xD800) + "b", "ab"),
+        ("a" + chr(0x034F) + chr(0x115F) + chr(0x2800) + chr(0xFE0F) + chr(0xE01EF) + "b", "ab"),
+        (TAGS, ""),
+        ("Jos" + chr(0xE9) + " " + chr(0xAC00), "Jos" + chr(0xE9) + " " + chr(0xAC00)),
+    ],
+    ids=[
+        "kept",
+        "line-and-paragraph",
+        "other-spaces",
+        "format",
+        "controls",
+        "unassigned-private-surrogate",
+        "draw-nothing",
+        "tags",
+        "ordinary",
+    ],
+)
+def test_what_a_file_keeps_replaces_and_drops_before_it_is_matched(text, expected):
+    assert visible_text(text) == expected
+
+
+def test_the_denylist_test_reports_only_the_file_and_the_line(tmp_path, monkeypatch):
+    target = tmp_path / "doc.md"
+    target.write_text("see exam" + chr(0x200B) + "plefinder", encoding="utf-8")
+    denylist = tmp_path / "terms.txt"
+    denylist.write_text("other\n" + PLACEHOLDER + "\n", encoding="utf-8")
+    monkeypatch.setenv("AIDIDIT_PII_DENYLIST", str(denylist))
+    monkeypatch.setattr(sys.modules[__name__], "FILES", [target])
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+
+    with pytest.raises(AssertionError) as caught:
+        test_private_denylist_terms_are_absent()
+
+    assert "doc.md: denylist line 2" in str(caught.value)
+    assert PLACEHOLDER not in str(caught.value) and "see" not in str(caught.value)
+
+
+def test_the_denylist_test_passes_on_a_clean_tree(tmp_path, monkeypatch):
+    target = tmp_path / "doc.md"
+    target.write_text("nothing to see", encoding="utf-8")
+    denylist = tmp_path / "terms.txt"
+    denylist.write_text(PLACEHOLDER + "\n", encoding="utf-8")
+    monkeypatch.setenv("AIDIDIT_PII_DENYLIST", str(denylist))
+    monkeypatch.setattr(sys.modules[__name__], "FILES", [target])
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+
+    test_private_denylist_terms_are_absent()
