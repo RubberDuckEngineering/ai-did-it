@@ -315,24 +315,61 @@ def test_the_sources_page_holds_the_credit_entry_with_no_year():
     assert re.search(r"\*Agentic Design Patterns\*\. Springer\.", page)
 
 
-@pytest.mark.parametrize(
-    ("path", "link"),
-    [
-        (ROOT / "docs" / "pattern-primer.md", "sources.md#gulli"),
-        (PACK_DIR / DISCIPLINE, "../../../../../docs/sources.md#gulli"),
-    ],
-    ids=["the docs page", "the discipline"],
+DISCIPLINE_CREDIT = (
+    "The technique labels follow Gulli, *Agentic Design Patterns* (Springer), listed in the repository's "
+    "docs/sources.md. The signal model, the play structure, the contract and the stage wiring are this "
+    "pack's own."
 )
-def test_the_docs_page_and_the_discipline_credit_the_book_and_say_what_is_the_packs_own(path, link):
+
+
+def test_the_docs_page_links_the_book_and_says_what_is_the_packs_own():
+    path = ROOT / "docs" / "pattern-primer.md"
     text = " ".join(path.read_text(encoding="utf-8").split())
 
-    assert f"{CREDIT_LEAD}{link}); {CREDIT_TAIL}" in text
-    assert (path.parent / link.split("#")[0]).resolve() == SOURCES.resolve()
+    assert f"{CREDIT_LEAD}sources.md#gulli); {CREDIT_TAIL}" in text
+    assert (path.parent / "sources.md").resolve() == SOURCES.resolve()
+
+
+def test_the_discipline_credits_the_book_in_plain_text_and_says_what_is_the_packs_own():
+    text = " ".join((PACK_DIR / DISCIPLINE).read_text(encoding="utf-8").split())
+
+    assert DISCIPLINE_CREDIT in text
+
+
+def _docs_links(text: str) -> list[str]:
+    """The relative links out of the pack that `text` holds: a `](../` link or a `docs/sources.md#` anchor."""
+    return [fragment for fragment in ("](../", "docs/sources.md#") if fragment in text]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("see [the list](../../docs/sources.md#gulli)", ["](../", "docs/sources.md#"]),
+        ("see [a page](../other.md)", ["](../"]),
+        ("see docs/sources.md#gulli", ["docs/sources.md#"]),
+        ("listed in the repository's docs/sources.md.", []),
+        ("a link [here](plays/x.md) inside the pack", []),
+    ],
+    ids=["both", "a parent link", "an anchor", "plain text", "a link inside the pack"],
+)
+def test_the_docs_link_search_finds_a_parent_link_and_an_anchor_and_leaves_plain_text_alone(text, found):
+    assert _docs_links(text) == found
+
+
+def test_no_discipline_file_holds_a_relative_link_to_docs():
+    found = [
+        path.name
+        for path in sorted((PACK_DIR / "shared" / "disciplines").rglob("*.md"))
+        if _docs_links(path.read_text(encoding="utf-8"))
+    ]
+
+    assert found == []
 
 
 def test_the_play_that_draws_on_public_writing_says_so_once_without_naming_anyone():
     text = " ".join((ROOT / "docs" / "pattern-primer.md").read_text(encoding="utf-8").split())
 
     assert (
-        "`brief-without-bias` draws on public writing on context engineering and anchoring research" in text
+        "`brief-without-bias` play draws on public writing on context engineering and anchoring research"
+        in text
     )

@@ -68,5 +68,5 @@ A task that raised no signal is a gap in the playbook: note it as a new play or 
 ## Credits
 
 The technique labels follow [Gulli](sources.md#gulli); the signal model, the play structure, the contract and
-the stage wiring are this pack's own. The `brief-without-bias` draws on public writing on context engineering
+the stage wiring are this pack's own. The `brief-without-bias` play draws on public writing on context engineering
 and anchoring research.

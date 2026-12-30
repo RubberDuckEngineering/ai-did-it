@@ -106,4 +106,4 @@ The record lives beside the spec, at `specs/<feature>/pattern-primer.json`, so t
 
 ## Credits
 
-The technique labels follow [Gulli](../../../../../docs/sources.md#gulli); the signal model, the play structure, the contract and the stage wiring are this pack's own.
+The technique labels follow Gulli, *Agentic Design Patterns* (Springer), listed in the repository's docs/sources.md. The signal model, the play structure, the contract and the stage wiring are this pack's own.
