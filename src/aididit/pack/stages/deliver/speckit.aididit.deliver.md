@@ -168,10 +168,21 @@ Run `.specify/extensions/aididit/shared/retro.md` for stage `deliver`. It is unc
 git status --short
 git add <retro.directory>/<lane-id>/deliver.md
 git commit -m "chore(retro): deliver-stage retro for <item-ref>"
-git push
+python .specify/extensions/aididit/scripts/push-branch.py --ledger .specify/aididit/lanes/<lane-id>/ledger.md --strict
 ```
 
-Then refresh the PR body and let the checks re-run. Uncommitted retro output is a **STOP**.
+### Pushing the retro
+
+The push is the same command Iterate runs after every task (Iterate, "Pushing after each task"), with `--strict`, as in Iterate's Phase 3: the retro cannot ride the PR unless it reaches the remote, so a push that fails even transiently stops this stage instead of being recorded and carried on. Never push by hand in a stage. Before you run the command, run the pack's secret scan on the unpushed commits (`.specify/extensions/aididit/shared/disciplines/prompt-crafting.md`, Secret scan before persisting): a finding is a hard halt, not a record-and-continue. The script then runs the project's push gates (`push.gates` in `aididit-config.yml`, each an argument list, with a timeout) and halts the same way if one fails. It pushes the current branch by name, refuses the remote's default branch and a detached HEAD, never forces, never merges, and appends one line to the lane's ledger.
+
+| Exit | Meaning | Do |
+|---|---|---|
+| `0` | Pushed (`PUSHED`) | Refresh the PR body and let the checks re-run |
+| `3` | The remote rejected the push (it diverged), the failure was not a recognised transient one, or the branch was refused (`PUSHREJECTED`, `PUSHREFUSED`) | **Stop and ask the human.** Never force, never merge automatically, never push another branch to get round it |
+| `4` | A gate failed, timed out or is missing, the push setting is malformed, or git itself did not answer in time (`PUSHBLOCKED`) | **Hard halt.** Nothing was pushed. Fix the finding, not the gate; with no gate configured the push is refused until the project sets one or opts out with `push.allow_ungated: true` (every ungated push is then recorded `gate=none`) |
+| `5` | The push failed transiently (`PUSHFAIL`) | **Stop**: the retro cannot ride the PR without the push. Report it and run the command again once the remote answers |
+
+Then refresh the PR body and let the checks re-run. Uncommitted or unpushed retro output is a **STOP**.
 
 ---
 
@@ -188,7 +199,7 @@ If either fails, name exactly what is missing. The stop-point report is not emit
 
 ### 5b — Merge discipline
 
-`git fetch origin` and `git merge origin/<delivery.default_branch>`; resolve conflicts; re-run **all** gates. In many repositories a merge commit does not dispatch CI. If the required checks do not attach to the new head, push a one-line non-merge commit (a Conventional `chore:`) so they do.
+`git fetch origin` and `git merge origin/<delivery.default_branch>`; resolve conflicts; re-run **all** gates. In many repositories a merge commit does not dispatch CI. If the required checks do not attach to the new head, commit a one-line non-merge commit (a Conventional `chore:`) and push it with the command and the exit table from Phase 4 (`push-branch.py`, `--strict`), so they do.
 
 ### 5c — State assembly
 
@@ -245,6 +256,8 @@ Emit the lane report (and report it per `lane-contract.md` §3 in a lane): PR UR
 | Resolving a thread fails | Stale or wrong ID (comment ID instead of thread ID) | Re-fetch the live thread ID and retry once |
 | A required check will not go green | Real failure, flake, or branch behind | At most `loops.analyze_max_rounds` fix attempts; then the panel decides flake or real. The stop point is not reached until it passes |
 | A pre-commit gate fails on a fix commit | The fix broke something | Halt the round; fix the cause; never bypass the hook |
+| `push-branch.py` exits `3` | The remote diverged, the failure is unrecognised, or the branch is the default or detached | **Stop and ask.** Never force or merge automatically |
+| `push-branch.py` exits `4` or `5` | A push gate failed, timed out or is missing (`4`), or the push failed transiently (`5`) | **Stop.** Nothing is forced and the commit stays local; fix the finding, not the gate, or run it again once the remote answers |
 | Tempted to merge because everything is green | Reading "ready" as "authorised" | **Do not**, unless `delivery.merge` is `auto`. Report and stop |
 | Merge refused in `auto` mode | Branch protection, required human review | Report the reason and stop as in `human` mode |
 
@@ -256,7 +269,7 @@ Emit the lane report (and report it per `lane-contract.md` §3 in a lane): PR UR
 - [ ] Every review comment posted uses Conventional Comments; no reviewer approved or requested changes.
 - [ ] Every bot thread resolved or dismissed with a reason; CI fix attempts within budget.
 - [ ] Kill sweep (if the lane keeps a kill-test table) ran once, after the last asserting-file edit, with a green control and a red mutation per re-run row.
-- [ ] Deliver retro written and committed; Phase 5a passed.
+- [ ] Deliver retro written, committed and pushed (`PUSHED` in the ledger); Phase 5a passed.
 - [ ] PR open and green (`human` mode), or merged by the host's normal rules with the SHA recorded (`auto` mode).
 - [ ] No work item closed and no deployment verified by this stage.
 - [ ] Handoff note on disk at `.specify/aididit/lanes/<lane-id>/handoff.md`; tree clean.
