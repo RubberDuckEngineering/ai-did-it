@@ -157,6 +157,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The resume rules that only a prompt states are pinned, and the resume file is read.** Four rules had
+  no test that would notice a rewording: Assemble acts on every resume-scan line without asking, Iterate
+  takes the first unfinished task and does not redo a finished one, the caller of `resume-scan.py` must
+  pass `--max-parallel` (without it the batch is not capped by the project's limit: now said plainly in the
+  Assemble prompt, the config template and the script's docstring, and the script still does not read the
+  config), and `ORCHESTRATOR-RESUME.md`. That file was written by Assemble and every report, and read only
+  by Draft's widening check; Assemble's resume check (Phase 0e) now reads it too, after the scan, as data:
+  the ledgers decide what to relaunch, a missing or stale file is no error, and an existing file is never
+  deleted or edited there. The retro persistence row and the CI-dispatch rule, which said "push" without a
+  command, now name `scripts/push-branch.py`.
 - **A refused push now records the real branch name.** A push refused because the branch is the default
   branch, or has a bad name, was recorded as `branch=HEAD`. It now records the name (`HEAD` stays only for a
   detached HEAD, which has none).

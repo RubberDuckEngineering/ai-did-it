@@ -20,7 +20,8 @@ lanes:
   max_parallel: 3
   # How many cut-off lanes Assemble brings back at a time after a reboot or a crash, so the model
   # endpoint is not swamped the moment the machine comes up. Never above max_parallel; `inline` always
-  # resumes one at a time. [Inference] 2 is a starting value; measure before you raise it.
+  # resumes one at a time. The caller must pass `--max-parallel` from `lanes.max_parallel`; without it the
+  # batch is not capped by the project's limit. [Inference] 2 is a starting value; measure before you raise it.
   resume_batch_size: 2
 
 # Per-link model routing for the claude and claude-remote runners (optional; read by spawn-lane.sh and

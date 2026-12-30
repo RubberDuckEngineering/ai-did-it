@@ -165,8 +165,14 @@ measurements: [Little's law](sources.md#little-1961) says fewer lanes in flight 
 [Reinertsen](sources.md#reinertsen-2009) argues for small batches, but neither gives a number for
 your endpoint. Measure at a few lane counts before you raise the batch size.
 
+The scan does not read the project's config: Assemble passes `--batch-size` and `--max-parallel` from
+`lanes.resume_batch_size` and `lanes.max_parallel`, and without `--max-parallel` the batch is not capped by
+the project's limit.
+
 The aggregate report, and the orchestrator resume file, list every lane that was resumed and what was
-redone.
+redone. At the start of a run Assemble also reads an existing resume file as data, after the scan: the
+ledgers decide what to relaunch, a missing or stale file is no error, and an existing file is never deleted
+or edited there (the run's first rewrite replaces it).
 
 ## 💾 Saving Work Off the Machine
 

@@ -79,7 +79,7 @@ def test_iterate_takes_the_first_unfinished_task_and_does_not_redo_a_finished_on
 # Without --max-parallel the batch is not capped: the caller passes it, and three places say so.
 CALLER_PASSES_THE_LIMIT = (
     "The caller must pass `--max-parallel` from `lanes.max_parallel`; "
-    "without it the batch is not capped by the project's limit."
+    "without it the batch is not capped by the project's limit"
 )
 
 

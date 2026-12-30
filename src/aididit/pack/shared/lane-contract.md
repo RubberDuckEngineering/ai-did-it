@@ -252,7 +252,7 @@ Lanes are file-disjoint by construction; these rules keep them that way.
 - **Retro learnings.** Learnings that belong in the lane's own retro go to `retro.directory`; read a shared file before writing it and merge rather than replace, because sibling lanes write there too.
 - **Use the pre-assigned numbers** from the kickoff (spec dir, ADR). Before finalizing any ADR, spec, FR, SC or EC number, re-derive it against `origin/<delivery.default_branch>` and every sibling branch. Local enumeration undercounts: sibling reservations exist only on their own branches. Migration numbers are derived in the lane at implementation time.
 - **Merge discipline.** Before opening the PR and before declaring final green: `git fetch origin && git merge origin/<delivery.default_branch>`, resolve conflicts, re-run every gate. If a lockfile changed, reinstall dependencies before testing.
-- **CI dispatch.** In some repositories a merge commit does not trigger CI. After merging the default branch, push a small non-merge commit so required checks attach to the PR head.
+- **CI dispatch.** In some repositories a merge commit does not trigger CI. After merging the default branch, commit a small non-merge commit and push it with `scripts/push-branch.py` (Deliver, Phase 5b) so required checks attach to the PR head.
 - **Transient infrastructure failures** (a deploy collision with a sibling lane, an emulator flake): re-run the job; do not "fix" it.
 
 ---
