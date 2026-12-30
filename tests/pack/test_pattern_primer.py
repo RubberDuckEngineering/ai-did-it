@@ -288,3 +288,51 @@ def test_the_safety_scan_finds_a_machine_path_a_ticket_key_and_a_non_ascii_chara
 )
 def test_the_safety_scan_leaves_ordinary_text_alone(text):
     assert _problems(text) == []
+
+
+def test_the_docs_say_what_the_safety_test_checks_and_who_catches_private_names():
+    docs = (ROOT / "docs" / "pattern-primer.md").read_text(encoding="utf-8")
+    flat = " ".join(docs.split())
+
+    assert "a test fails on a machine path, a ticket key or a non-ASCII character in any ported file" in flat
+    assert (
+        "private names are caught by the repository-wide private-term scan (`tests/test_no_pii.py`)" in flat
+    )
+    assert "a name, a path or a tool of one setup" not in flat
+
+
+# -- the credit: the technique labels follow a published book, and the pack says so --------------------------
+CREDIT_ENTRY = '<a id="gulli"></a>**[gulli]** Gulli, A. *Agentic Design Patterns*. Springer.'
+CREDIT_LEAD = "The technique labels follow [Gulli]("
+CREDIT_TAIL = "the signal model, the play structure, the contract and the stage wiring are this pack's own."
+SOURCES = ROOT / "docs" / "sources.md"
+
+
+def test_the_sources_page_holds_the_credit_entry_with_no_year():
+    page = " ".join(SOURCES.read_text(encoding="utf-8").split())
+
+    assert CREDIT_ENTRY in page
+    assert re.search(r"\*Agentic Design Patterns\*\. Springer\.", page)
+
+
+@pytest.mark.parametrize(
+    ("path", "link"),
+    [
+        (ROOT / "docs" / "pattern-primer.md", "sources.md#gulli"),
+        (PACK_DIR / DISCIPLINE, "../../../../../docs/sources.md#gulli"),
+    ],
+    ids=["the docs page", "the discipline"],
+)
+def test_the_docs_page_and_the_discipline_credit_the_book_and_say_what_is_the_packs_own(path, link):
+    text = " ".join(path.read_text(encoding="utf-8").split())
+
+    assert f"{CREDIT_LEAD}{link}); {CREDIT_TAIL}" in text
+    assert (path.parent / link.split("#")[0]).resolve() == SOURCES.resolve()
+
+
+def test_the_play_that_draws_on_public_writing_says_so_once_without_naming_anyone():
+    text = " ".join((ROOT / "docs" / "pattern-primer.md").read_text(encoding="utf-8").split())
+
+    assert (
+        "`brief-without-bias` draws on public writing on context engineering and anchoring research" in text
+    )
