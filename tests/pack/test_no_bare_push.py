@@ -167,16 +167,28 @@ def test_no_prompt_pushes_except_through_push_branch_outside_the_reviewed_except
     assert hits == []
 
 
-def test_every_reviewed_exception_is_still_in_the_prompts():
-    hits = _pack_hits()
-
-    stale = [
+def _stale(allowed, hits: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The exceptions in `allowed` that no line in `hits` matches any more."""
+    return [
         (file, fragment)
-        for file, fragment, _ in ALLOWED
+        for file, fragment, _ in allowed
         if not any(f == file and fragment in line for f, line in hits)
     ]
-    assert stale == []
+
+
+def test_every_reviewed_exception_is_still_in_the_prompts():
+    assert _stale(ALLOWED, _pack_hits()) == []
     assert all(reason for _, _, reason in ALLOWED)
+
+
+def test_an_exception_whose_line_is_gone_is_reported_stale_and_one_that_is_there_is_not():
+    hits = [("a.md", "see git push [-u] x"), ("b.md", "other")]
+
+    assert _stale((("a.md", "git push [-u]", "why"), ("a.md", "git push -f", "why")), hits) == [
+        ("a.md", "git push -f")
+    ]
+    assert _stale((("b.md", "git push [-u]", "why"),), hits) == [("b.md", "git push [-u]")]
+    assert _stale((("a.md", "git push [-u]", "why"),), hits) == []
 
 
 def _command(text: str) -> str:
