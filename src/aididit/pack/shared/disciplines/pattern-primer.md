@@ -103,3 +103,7 @@ The record lives beside the spec, at `specs/<feature>/pattern-primer.json`, so t
 |---|---|---|
 | `.specify/extensions/aididit/shared/disciplines/pattern-primer/INDEX.md` | Step 2, every run | The signals and the dispatch map |
 | `.specify/extensions/aididit/shared/disciplines/pattern-primer/plays/<name>.md` | Step 5, picked plays only | One play each |
+
+## Credits
+
+The technique labels follow [Gulli](../../../../../docs/sources.md#gulli); the signal model, the play structure, the contract and the stage wiring are this pack's own.

@@ -59,7 +59,14 @@ A config switch to run the primer yourself or delegate it to a subagent is not b
   score only when the `agent-design` signal is raised.
 - **The index is built from the plays.** After editing a play, run `python -m tests.pack.primer_index` from the
   repository root; a test fails when `INDEX.md` is not what the plays say.
-- **No private names.** A play's example is generic: a test fails on a name, a path or a tool of one setup, a
-  ticket key or a non-ASCII character in any ported file.
+- **No private names.** A play's example is generic: a test fails on a machine path, a ticket key or a
+  non-ASCII character in any ported file, and private names are caught by the repository-wide private-term
+  scan (`tests/test_no_pii.py`), whose list lives in CI and not in this repository.
 
 A task that raised no signal is a gap in the playbook: note it as a new play or signal.
+
+## Credits
+
+The technique labels follow [Gulli](sources.md#gulli); the signal model, the play structure, the contract and
+the stage wiring are this pack's own. The `brief-without-bias` draws on public writing on context engineering
+and anchoring research.
