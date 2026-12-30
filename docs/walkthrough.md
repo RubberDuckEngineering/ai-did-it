@@ -278,6 +278,7 @@ A lane's autonomous run ends when the PR is pushed with every required check gre
 | How work items are read and moved per provider | [`board-adapters.md`](../src/aididit/pack/shared/board-adapters.md) |
 | Panel summoning and decision rules | [`practitioner-panel.md`](../src/aididit/pack/shared/practitioner-panel.md) |
 | The engineering disciplines the stages apply | [`tdd.md`](../src/aididit/pack/shared/disciplines/tdd.md), [`bdd.md`](../src/aididit/pack/shared/disciplines/bdd.md), [`clean-code.md`](../src/aididit/pack/shared/disciplines/clean-code.md), [`conventional-commits.md`](../src/aididit/pack/shared/disciplines/conventional-commits.md), [`prompt-crafting.md`](../src/aididit/pack/shared/disciplines/prompt-crafting.md) |
+| How a story is primed with the right plays at Draft, and what Investigate and Tidy do with them | [`pattern-primer.md`](../src/aididit/pack/shared/disciplines/pattern-primer.md), [`its plays`](../src/aididit/pack/shared/disciplines/pattern-primer/INDEX.md) |
 
 Where this page and a pack file disagree, the pack file wins.
 
