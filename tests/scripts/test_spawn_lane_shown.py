@@ -262,6 +262,12 @@ ROWS += [
         ),
     ),
     Row(
+        "an-alias-spelled-like-a-model-env-model-plus-tags-is-another-model",
+        b("link_models:\n  draft: m1" + TAGS + "\nmodel_env:\n  m1.EXTRA: v\n"),
+        code=2,
+        stderr=alias_error(f"m1{TAGS_SHOWN}"),
+    ),
+    Row(
         "an-escalation-spelled-stop-plus-a-zero-width-space",
         b("station_escalation:\n  draft: stop" + CHAR(0x200B) + "\n"),
         code=2,
