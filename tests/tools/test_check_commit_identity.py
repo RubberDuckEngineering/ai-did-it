@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import tools.check_commit_identity as tool
 from tests.tools.git_history import CLEAN, commit, git
 from tools.check_commit_identity import Identity, find_leaks, main, read_identities
 
@@ -110,3 +111,88 @@ def test_an_identity_holds_all_four_fields(repo):
     (identity,) = read_identities(repo, "HEAD")
 
     assert identity == Identity(identity.sha, "A Name", "a@example.com", "C Name", "c@example.com")
+
+
+# -- the log is split on the line feed only, and a record that does not parse is refused ------------------
+#
+# `git log` ends a record at a line feed. `str.splitlines` also ends a line at U+2028, U+2029, U+0085 and a
+# few controls, and git lets a name or an email hold them: one commit became two records of the wrong
+# length and the check crashed with a traceback. A name that holds one is one name, and is still checked
+# against the denylist; a record that does not hold the expected fields (a name holding the field
+# separator) is refused with a fixed message that names its number and nothing of the commit.
+
+LINE_SEPARATOR = chr(0x2028)
+FIELD_SEPARATOR = "\x1f"
+UNREADABLE = "unreadable commit log: record 2 does not hold the expected fields\n"
+
+
+def test_a_name_holding_a_line_separator_is_one_name(repo):
+    commit(repo, "feat: odd", author=("A" + LINE_SEPARATOR + "B", CLEAN[1]))
+
+    (identity,) = read_identities(repo, "HEAD")
+
+    assert identity.author_name == "A" + LINE_SEPARATOR + "B"
+
+
+@pytest.mark.parametrize(
+    ("author", "term_field"),
+    [
+        (("Zanzibar" + LINE_SEPARATOR + " Quokka", CLEAN[1]), "author name"),
+        ((CLEAN[0], "wombat-77" + LINE_SEPARATOR + "@example.com"), "author email"),
+    ],
+    ids=["name", "email"],
+)
+def test_a_line_separator_does_not_hide_a_denylist_term_next_to_it(repo, author, term_field):
+    commit(repo, "fix: leaky", author=author)
+
+    leaks = find_leaks(read_identities(repo, "HEAD"), ["zanzibar", "wombat-77"])
+
+    assert len(leaks) == 1 and f" {term_field}: " in leaks[0]
+
+
+def test_main_reads_a_history_with_line_separators_in_names_and_emails(repo, denylist, capsys):
+    commit(repo, "feat: odd", author=("A" + LINE_SEPARATOR + "B", "a" + LINE_SEPARATOR + "b@example.com"))
+
+    assert main(["--repo", str(repo), "--denylist", str(denylist), "--range", "HEAD"]) == 0
+    assert "checked 1 commit: 0 identity leak(s)" in capsys.readouterr().out
+
+
+def test_a_record_with_fewer_fields_is_refused_with_its_number():
+    log = (
+        f"{'a' * 40}{FIELD_SEPARATOR}A{FIELD_SEPARATOR}a@example.com{FIELD_SEPARATOR}C{FIELD_SEPARATOR}c@x\n"
+    )
+
+    with pytest.raises(tool.UnreadableLog) as caught:
+        tool.parse_identities(log + f"{'b' * 40}{FIELD_SEPARATOR}A\n")
+
+    assert caught.value.number == 2
+
+
+def test_a_record_with_more_fields_is_refused_with_its_number():
+    record = FIELD_SEPARATOR.join(["a" * 40, "A", "a@example.com", "C", "c@example.com", "extra"])
+
+    with pytest.raises(tool.UnreadableLog) as caught:
+        tool.parse_identities(record + "\n")
+
+    assert caught.value.number == 1
+
+
+def test_ordinary_records_parse_exactly_as_before():
+    log = FIELD_SEPARATOR.join(["a" * 40, "A Name", "a@example.com", "C Name", "c@example.com"]) + "\n"
+
+    assert tool.parse_identities(log) == [
+        Identity("a" * 40, "A Name", "a@example.com", "C Name", "c@example.com")
+    ]
+    assert tool.parse_identities("") == []
+
+
+def test_main_refuses_an_unreadable_log_with_a_fixed_message_and_the_failing_exit(repo, denylist, capsys):
+    commit(repo, "feat: odd", author=("A" + FIELD_SEPARATOR + "B", CLEAN[1]))
+    commit(repo, "feat: clean")
+
+    code = main(["--repo", str(repo), "--denylist", str(denylist), "--range", "HEAD"])
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert printed.out == ""
+    assert printed.err == UNREADABLE
