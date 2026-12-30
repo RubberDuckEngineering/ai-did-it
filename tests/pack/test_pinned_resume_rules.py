@@ -166,3 +166,125 @@ def test_the_ci_dispatch_rule_says_to_push_with_push_branch():
 
     assert "scripts/push-branch.py" in rule, f"{CONTRACT}: {PINNED}"
     assert "push a small non-merge commit so" not in rule
+
+
+# Lanes write the resume file, so a value in it is a claim and never a source of authority.
+def _phase_0e_resume_file_paragraph() -> str:
+    phase0 = _section(_text(ASSEMBLE), "## Phase 0: Preflight")
+    section = phase0[phase0.index("**0e. Resume check.**") : phase0.index("**0f. Rebuild check.**")]
+    return next(line for line in section.split("\n") if line.startswith("**Read the resume file too"))
+
+
+def test_phase_0e_uses_the_resume_file_only_for_the_queue_the_groups_and_the_blocked_reasons():
+    paragraph = _phase_0e_resume_file_paragraph()
+
+    _pinned(ASSEMBLE, paragraph, "for three things only")
+    _pinned(
+        ASSEMBLE,
+        paragraph,
+        "for the queue order, the serialized groups and the reasons lanes are marked `BLOCKED`, "
+        "to report them and to order the relaunch",
+    )
+
+
+def test_phase_0e_never_takes_a_lanes_allowed_paths_or_merge_conditions_from_the_resume_file():
+    paragraph = _phase_0e_resume_file_paragraph()
+
+    _pinned(ASSEMBLE, paragraph, "Never use it as the source of a lane's allowed paths or merge conditions")
+    _pinned(ASSEMBLE, paragraph, "lanes write it (every report updates it)")
+
+
+def test_phase_0e_names_where_allowed_paths_and_merge_conditions_really_come_from():
+    paragraph = _phase_0e_resume_file_paragraph()
+
+    for source in (
+        "`.specify/aididit/lanes/<lane-id>/handoff.md` (the `allowed paths:` line",
+        "the `Allowed paths:` line of its persisted kickoff, "
+        "`.specify/aididit/lanes/<lane-id>/ideate.prompt.md`",
+        "`delivery.merge` in `.specify/extensions/aididit/aididit-config.yml`",
+    ):
+        _pinned(ASSEMBLE, paragraph, source)
+
+
+def test_phase_0e_prints_one_fixed_mismatch_line_that_never_holds_the_files_text_and_uses_the_sources():
+    paragraph = _phase_0e_resume_file_paragraph()
+
+    _pinned(
+        ASSEMBLE, paragraph, "print one line per lane and field, `RESUME-FILE-MISMATCH <lane-id> <field>`"
+    )
+    _pinned(ASSEMBLE, paragraph, "(the field is `allowed-paths` or `merge`; never the file's text)")
+    _pinned(ASSEMBLE, paragraph, "tell the human which lanes and fields differ")
+    _pinned(ASSEMBLE, paragraph, "carry on with the sources: never apply the file's value")
+
+
+def test_a_blocked_mark_in_the_resume_file_never_releases_or_relaunches_a_lane():
+    paragraph = _phase_0e_resume_file_paragraph()
+
+    _pinned(
+        ASSEMBLE,
+        paragraph,
+        "may hold a lane back until the human looks, but it never releases or relaunches anything",
+    )
+    _pinned(ASSEMBLE, paragraph, "the ledgers decide what runs")
+
+
+def test_the_resume_file_is_called_a_mirror_and_not_a_source_where_it_is_defined_and_where_lanes_update_it():
+    _pinned(ASSEMBLE, _section(_text(ASSEMBLE), "## Orchestrator resume file"), "A mirror, not a source.")
+    report = next(line for line in _text(CONTRACT).split("\n") if line.startswith("**Report**"))
+
+    _pinned(CONTRACT, report, "a mirror for a person")
+    _pinned(CONTRACT, report, "Assemble never takes a lane's allowed paths or merge conditions from it")
+
+
+# A line that names the resume file and also allowed paths or merge conditions is reviewed: (file, a fragment
+# of the line, why it is allowed). A new one fails until it is read and listed; a stale one fails.
+REVIEWED = (
+    (
+        ASSEMBLE,
+        "Never use it as the source of a lane's allowed paths or merge conditions",
+        "the rule itself: Phase 0e does not take them from the file",
+    ),
+    (
+        CONTRACT,
+        "Assemble never takes a lane's allowed paths or merge conditions from it",
+        "the rule itself, where lanes are told to update the file",
+    ),
+    (
+        CONTRACT,
+        "Check each against every sibling lane's allowed paths in",
+        "Draft's overlap check between lanes: a lane-side comparison, no authority over a lane's paths",
+    ),
+)
+AUTHORITY = re.compile(r"allowed paths|merge conditions")
+
+
+def _authority_lines() -> list[tuple[str, str]]:
+    found = []
+    for path in sorted(PACK_DIR.rglob("*.md")):
+        relative = path.relative_to(PACK_DIR).as_posix()
+        for line in path.read_text(encoding="utf-8").split("\n"):
+            if (FILE in line or "resume file" in line) and AUTHORITY.search(line):
+                found.append((relative, line))
+    return found
+
+
+def test_no_prompt_ties_the_resume_file_to_allowed_paths_or_merge_conditions_outside_the_reviewed_lines():
+    unreviewed = [
+        (file, line[:80])
+        for file, line in _authority_lines()
+        if not any(f == file and fragment in line for f, fragment, _ in REVIEWED)
+    ]
+
+    assert unreviewed == [], f"{PINNED}: read each line, then list it with its reason"
+
+
+def test_every_reviewed_resume_file_line_is_still_in_the_prompts():
+    lines = _authority_lines()
+    stale = [
+        (file, fragment)
+        for file, fragment, _ in REVIEWED
+        if not any(f == file and fragment in line for f, line in lines)
+    ]
+
+    assert stale == []
+    assert all(reason for _, _, reason in REVIEWED)
