@@ -22,7 +22,6 @@ from aididit._pack import PACK_DIR
 
 ROOT = Path(__file__).resolve().parents[2]
 PATTERN = re.compile(r"splitlines\(|\.readlines\(|\.split\(\)")
-HARDENING = "git log or operator text read with splitlines: left for a follow-up hardening ticket"
 DOCSTRING = "the first line of the module's own docstring, a fixed string"
 # (file, a fragment of the line, why it is allowed). Everything else must split on the line feed only.
 ALLOWED = (
@@ -31,10 +30,8 @@ ALLOWED = (
         "match.group(2).split()",
         "the fields of a line the entry pattern already matched: single spaces, no line break in them",
     ),
-    ("tools/check_commit_identity.py", "log.splitlines()", HARDENING),
     ("tools/check_commit_identity.py", "args.denylist.read_text", "the operator's own denylist file"),
     ("tools/check_commit_identity.py", "__doc__.splitlines()[0]", DOCSTRING),
-    ("tools/check_commit_timezone.py", "log.splitlines()", HARDENING),
     ("tools/check_commit_timezone.py", "__doc__.splitlines()[0]", DOCSTRING),
     (
         "tools/check_commit_timezone.py",

@@ -216,12 +216,20 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _shown(text: str) -> str:
+    """The text as a JSON string that is safe to print. `json.dumps` already writes a control character, DEL
+    and everything outside ASCII as an escape (a backslash stays doubled); it leaves `<` and `>`, so a quote
+    of `</untrusted-worker-output>` would close a wrapper in the output a model reads. They are written
+    `\\u003c` and `\\u003e`: still valid JSON, the same string to a JSON reader."""
+    return json.dumps(text).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def _print_report(report: Report) -> None:
     (control, control_found), (negative, negative_found) = report.control, report.negative
-    print(f"CONTROL+ {'FOUND' if control_found else 'MISSED'} {json.dumps(control)}")
-    print(f"CONTROL- {'MATCHED' if negative_found else 'ABSENT'} {json.dumps(negative)}")
+    print(f"CONTROL+ {'FOUND' if control_found else 'MISSED'} {_shown(control)}")
+    print(f"CONTROL- {'MATCHED' if negative_found else 'ABSENT'} {_shown(negative)}")
     for quote, found in report.quotes:
-        print(f"QUOTE {'FOUND' if found else 'MISSING'} {json.dumps(quote)}")
+        print(f"QUOTE {'FOUND' if found else 'MISSING'} {_shown(quote)}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -229,10 +237,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         report = check(load(args.source), args.control, args.quote)
     except Exception as error:  # an instrument that crashed has measured nothing
-        print(f"VERDICT INSTRUMENT-FAILURE {json.dumps(f'{type(error).__name__}: {error}')}")
+        print(f"VERDICT INSTRUMENT-FAILURE {_shown(f'{type(error).__name__}: {error}')}")
         return INSTRUMENT_FAILURE
     _print_report(report)
-    print(f"VERDICT {VERDICT_NAMES[report.verdict]} {json.dumps(report.reason)}")
+    print(f"VERDICT {VERDICT_NAMES[report.verdict]} {_shown(report.reason)}")
     return report.verdict
 
 

@@ -20,6 +20,7 @@ PROJECT_EMAIL = "admin@rubberduckengineering.com"
 UTC = "+0000"
 EXIT_CLEAN = 0
 EXIT_LOCAL_TIME = 1
+EXIT_UNREADABLE = EXIT_LOCAL_TIME  # a log the check cannot read fails it, as a crash did and as a hit does
 FIELD_SEPARATOR = "\x1f"
 LOG_FORMAT = FIELD_SEPARATOR.join(["%H", "%ae", "%ad", "%ce", "%cd"])
 SHORT_SHA = 12
@@ -48,7 +49,28 @@ def read_dates(repo: Path, rev_range: str) -> list[Dated]:
         text=True,
         encoding="utf-8",
     ).stdout
-    return [Dated(*line.split(FIELD_SEPARATOR)) for line in log.splitlines() if line]
+    return parse_dates(log)
+
+
+class UnreadableLog(Exception):
+    """A record of the log does not hold the expected fields. `number` counts the records from 1."""
+
+    def __init__(self, number: int):
+        super().__init__(number)
+        self.number = number
+
+
+def parse_dates(log: str) -> list[Dated]:
+    """The dates in a `git log` of LOG_FORMAT. A record ends at a line feed and nowhere else: an email may
+    hold U+2028 and its kind, which `str.splitlines` would cut a record at. A record that does not hold
+    exactly the expected fields (an email holding the field separator) raises UnreadableLog."""
+    commits = []
+    for number, record in enumerate((line for line in log.split("\n") if line), 1):
+        fields = record.split(FIELD_SEPARATOR)
+        if len(fields) != len(Dated._fields):
+            raise UnreadableLog(number)
+        commits.append(Dated(*fields))
+    return commits
 
 
 def find_local_times(commits: Sequence[Dated]) -> list[str]:
@@ -66,7 +88,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
 
-    commits = read_dates(args.repo, args.range)
+    try:
+        commits = read_dates(args.repo, args.range)
+    except UnreadableLog as unreadable:
+        # A fixed line: the record's number, nothing of the commit (the CI log of a public repo is public).
+        print(
+            f"unreadable commit log: record {unreadable.number} does not hold the expected fields",
+            file=sys.stderr,
+        )
+        return EXIT_UNREADABLE
     hits = find_local_times(commits)
     for hit in hits:
         print(hit, file=sys.stderr)

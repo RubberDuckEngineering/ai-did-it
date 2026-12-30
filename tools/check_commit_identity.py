@@ -18,6 +18,7 @@ from typing import NamedTuple
 EXIT_CLEAN = 0
 EXIT_LEAK = 1
 EXIT_EMPTY_DENYLIST = 2
+EXIT_UNREADABLE = EXIT_LEAK  # a log the check cannot read fails it, as a crash did and as a leak does
 FIELD_SEPARATOR = "\x1f"
 LOG_FORMAT = FIELD_SEPARATOR.join(["%H", "%an", "%ae", "%cn", "%ce"])
 SHORT_SHA = 12
@@ -48,7 +49,28 @@ def read_identities(repo: Path, rev_range: str) -> list[Identity]:
         text=True,
         encoding="utf-8",
     ).stdout
-    return [Identity(*line.split(FIELD_SEPARATOR)) for line in log.splitlines() if line]
+    return parse_identities(log)
+
+
+class UnreadableLog(Exception):
+    """A record of the log does not hold the expected fields. `number` counts the records from 1."""
+
+    def __init__(self, number: int):
+        super().__init__(number)
+        self.number = number
+
+
+def parse_identities(log: str) -> list[Identity]:
+    """The identities in a `git log` of LOG_FORMAT. A record ends at a line feed and nowhere else: a name or
+    an email may hold U+2028 and its kind, which `str.splitlines` would cut a record at. A record that does
+    not hold exactly the expected fields (a name holding the field separator) raises UnreadableLog."""
+    identities = []
+    for number, record in enumerate((line for line in log.split("\n") if line), 1):
+        fields = record.split(FIELD_SEPARATOR)
+        if len(fields) != len(Identity._fields):
+            raise UnreadableLog(number)
+        identities.append(Identity(*fields))
+    return identities
 
 
 def find_leaks(identities: Sequence[Identity], terms: Sequence[str]) -> list[str]:
@@ -73,7 +95,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not any(terms):
         print("the denylist is empty: refusing to pass a check that compared nothing", file=sys.stderr)
         return EXIT_EMPTY_DENYLIST
-    identities = read_identities(args.repo, args.range)
+    try:
+        identities = read_identities(args.repo, args.range)
+    except UnreadableLog as unreadable:
+        # A fixed line: the record's number, nothing of the commit (the CI log of a public repo is public).
+        print(
+            f"unreadable commit log: record {unreadable.number} does not hold the expected fields",
+            file=sys.stderr,
+        )
+        return EXIT_UNREADABLE
     leaks = find_leaks(identities, terms)
     for leak in leaks:
         print(leak, file=sys.stderr)
