@@ -13,14 +13,18 @@ from __future__ import annotations
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
+
+import tools.check_commit_identity as tool
 
 REPO = Path(__file__).resolve().parents[1]
 SELF = Path(__file__).resolve()  # holds the patterns themselves; reviewed by hand
 SKIP_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "dist", "build", "htmlcov"}
 SKIP_FILES = {"uv.lock", ".coverage"}
+LAYOUT = "\n\r\t "  # never removed, never changed: removing a break would join two lines
 TEXT_SUFFIXES = {".md", ".py", ".yml", ".yaml", ".toml", ".sh", ".ps1", ".json", ".txt", ".cfg", ".svg", ""}
 
 ALLOWED_EMAIL_DOMAINS = ("example.com", "example.org")
@@ -80,6 +84,73 @@ def _hits(pattern: re.Pattern[str], allowed) -> list[str]:
     return found
 
 
+def _as_seen(char: str) -> str:
+    """What one character becomes when a person looks at the file (see visible_text)."""
+    if char in LAYOUT:
+        return char
+    category = unicodedata.category(char)
+    if category in ("Zl", "Zp"):
+        return "\n"
+    if category == "Zs":
+        return " "
+    return "" if tool.has_hidden_character(char) else char
+
+
+def visible_text(text: str) -> str:
+    """The text as a person sees it: the hidden characters taken out, nothing refused.
+
+    A file is NOT refused for holding a hidden character: an emoji sequence joins its parts with
+    U+200D, a variation selector picks the text or the picture form, and both are legitimate in a
+    doc. Only a term hidden behind such a character must not escape the scan, so they are removed
+    before the match. What counts as hidden is the identity check's own test (has_hidden_character,
+    imported from the tool, not copied here). What happens to each kind:
+
+    | character                                                 | treatment                |
+    |-----------------------------------------------------------|--------------------------|
+    | LF, CR, tab, the plain space                              | kept                     |
+    | line and paragraph separator (Zl, Zp)                     | replaced by a newline    |
+    | every other space (Zs: no-break, ideographic, thin, ...)  | replaced by a plain space |
+    | any other control (Cc)                                    | removed                  |
+    | format (Cf: zero-width, soft hyphen, bidi, tag characters) | removed                  |
+    | unassigned (Cn), private use (Co), surrogate (Cs)         | removed                  |
+    | draw-nothing: variation selectors, fillers, braille blank | removed                  |
+    | everything else (letters, digits, marks, symbols, emoji)  | kept                     |
+
+    A line break is never removed: removing it would join two lines, and a term that sits across
+    the break would then match. The two separators become a newline for the same reason. Nothing
+    here folds the case or the compatibility forms: that is the next step (fold), applied to the
+    result, so the text and a denylist term go through exactly the same two steps.
+    """
+    table = {}
+    for char in set(text):
+        seen = _as_seen(char)
+        if seen != char:
+            table[ord(char)] = seen
+    return text.translate(table)
+
+
+def _comparable(text: str) -> str:
+    return tool.fold(visible_text(text))
+
+
+def denylist_hits(lines: list[str], files: list[Path], root: Path) -> list[str]:
+    """The files that hold a denylist term, as `path: denylist line N` and nothing more.
+
+    `lines` are the raw lines of the denylist, so that the number is the line an editor shows. Each
+    line is a term; a blank line, or one holding only hidden characters, is no term. Both sides are
+    stripped of hidden characters and folded the same way before a plain substring match over the
+    whole text of the file. The report never holds the term or the text around it: a failure log
+    must not spread the very thing the denylist keeps private.
+    """
+    terms = [(number, _comparable(line).strip()) for number, line in enumerate(lines, 1)]
+    found = []
+    for path in files:
+        seen = _comparable(path.read_text(encoding="utf-8", errors="ignore"))
+        name = path.relative_to(root).as_posix()
+        found.extend(f"{name}: denylist line {number}" for number, term in terms if term and term in seen)
+    return found
+
+
 def test_scan_covers_the_pack_and_the_code():
     names = {p.relative_to(REPO).as_posix() for p in FILES}
 
@@ -121,10 +192,9 @@ def test_private_denylist_terms_are_absent():
     denylist = os.environ.get("AIDIDIT_PII_DENYLIST")
     if not denylist:
         pytest.skip("set AIDIDIT_PII_DENYLIST to a private term list to run this check")
-    terms = [t.strip().lower() for t in Path(denylist).read_text(encoding="utf-8").splitlines() if t.strip()]
-    pattern = re.compile("|".join(re.escape(t) for t in terms), re.I)
+    lines = Path(denylist).read_text(encoding="utf-8").split("\n")
 
-    assert _hits(pattern, lambda m: False) == []
+    assert denylist_hits(lines, FILES, REPO) == []
 
 
 # -- the denylist is matched through hidden characters ------------------------------------------------------
@@ -134,21 +204,6 @@ def test_private_denylist_terms_are_absent():
 # look-alikes folded) and a file is never refused for holding one (an emoji sequence joins its parts
 # with U+200D, a variation selector picks a form: both are legitimate in a doc). Every term below is a
 # made-up placeholder, and every code point is built with chr() so that the source stays ASCII.
-
-
-def visible_text(text: str) -> str:
-    return text
-
-
-def denylist_hits(lines: list[str], files: list[Path], root: Path) -> list[str]:
-    found = []
-    for path in files:
-        body = path.read_text(encoding="utf-8", errors="ignore").lower()
-        for number, line in enumerate(lines, 1):
-            term = line.strip().lower()
-            if term and any(term in text for text in body.splitlines()):
-                found.append(f"{path.relative_to(root).as_posix()}: denylist line {number}")
-    return found
 
 
 PLACEHOLDER = "examplefinder"
