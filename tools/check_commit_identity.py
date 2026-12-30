@@ -4,6 +4,15 @@ Usage: python -m tools.check_commit_identity --denylist PATH [--range REV] [--re
 
 A hit is reported by commit and field only. The output never repeats the term or the identity,
 because in a public repository the CI log is as public as the commit.
+
+The identity and each term are compared after NFKC and casefold, so a term in fullwidth, circled or
+ligature letters is found. An identity (any author or committer name or email) that holds a hidden
+or format character (a zero-width space, a soft hyphen, a tag character, a variation selector, a space
+other than the plain one, a line separator, a control other than a tab, and the like) is refused with the
+failing exit code and one fixed line for each such record, `commit identity holds a hidden character:
+record N`: such a character inside a term hides it from any comparison, so the check does not guess. The
+category tables are the running Python's: a character assigned in a newer Unicode counts as unassigned,
+and is refused. A tab is let through, because git never keeps one in an identity.
 """
 
 from __future__ import annotations
@@ -11,6 +20,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
@@ -19,6 +29,28 @@ EXIT_CLEAN = 0
 EXIT_LEAK = 1
 EXIT_EMPTY_DENYLIST = 2
 EXIT_UNREADABLE = EXIT_LEAK  # a log the check cannot read fails it, as a crash did and as a leak does
+EXIT_HIDDEN = EXIT_LEAK  # an identity the check cannot compare fails it too
+# What hides or draws nothing, by Unicode category (a tab is let through in has_hidden_character) ...
+HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+# ... and the characters Unicode files under letters and marks that draw nothing: the combining grapheme
+# joiner (U+034F), the Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Khmer inherent vowels (U+17B4,
+# U+17B5), the Mongolian variation selectors (U+180B to U+180F), the blank Braille cell (U+2800), the
+# variation selectors (U+FE00 to U+FE0F) and the supplementary ones (U+E0100 to U+E01EF).
+DRAW_NOTHING = frozenset(
+    {
+        0x034F,
+        0x115F,
+        0x1160,
+        0x17B4,
+        0x17B5,
+        *range(0x180B, 0x1810),
+        0x2800,
+        0x3164,
+        0xFFA0,
+        *range(0xFE00, 0xFE10),
+        *range(0xE0100, 0xE01F0),
+    }
+)
 FIELD_SEPARATOR = "\x1f"
 LOG_FORMAT = FIELD_SEPARATOR.join(["%H", "%an", "%ae", "%cn", "%ce"])
 SHORT_SHA = 12
@@ -73,15 +105,46 @@ def parse_identities(log: str) -> list[Identity]:
     return identities
 
 
+def has_hidden_character(text: str) -> bool:
+    """Whether the text holds a character that hides or draws nothing: a control (a tab is allowed: git never
+    keeps one in an identity), a format, unassigned (as this Python's tables see it), private-use or surrogate
+    character, a line or paragraph separator, any space but the plain one, or one of the characters that
+    Unicode files under letters or marks and that draw nothing."""
+    for character in text:
+        if character == "\t":
+            continue
+        category = unicodedata.category(character)
+        if category in HIDDEN_CATEGORIES or (category == "Zs" and character != " "):
+            return True
+        if ord(character) in DRAW_NOTHING:
+            return True
+    return False
+
+
+def fold(text: str) -> str:
+    """The text as it is compared: compatibility forms (fullwidth, circled, ligature) by NFKC, then case."""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
 def find_leaks(identities: Sequence[Identity], terms: Sequence[str]) -> list[str]:
     leaks = []
+    folded_terms = [(line, fold(term)) for line, term in enumerate(terms, 1)]
     for identity in identities:
         for label, attribute in FIELDS.items():
-            value = getattr(identity, attribute).casefold()
-            for line, term in enumerate(terms, 1):
-                if term and term.casefold() in value:
+            value = fold(getattr(identity, attribute))
+            for line, term in folded_terms:
+                if term and term in value:
                     leaks.append(f"{identity.sha[:SHORT_SHA]} {label}: denylist line {line}")
     return leaks
+
+
+def hidden_records(identities: Sequence[Identity]) -> list[int]:
+    """The numbers (from 1) of the records with a hidden character in an author or committer name or email."""
+    return [
+        number
+        for number, identity in enumerate(identities, 1)
+        if any(has_hidden_character(getattr(identity, attribute)) for attribute in FIELDS.values())
+    ]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -104,6 +167,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return EXIT_UNREADABLE
+    hidden = hidden_records(identities)
+    if hidden:
+        # Fail closed. A zero-width character inside a term hides it from the comparison below, so an identity
+        # that holds one is refused whether or not a term is found: one fixed line for each record, naming the
+        # number and nothing of the commit.
+        for number in hidden:
+            print(f"commit identity holds a hidden character: record {number}", file=sys.stderr)
+        return EXIT_HIDDEN
     leaks = find_leaks(identities, terms)
     for leak in leaks:
         print(leak, file=sys.stderr)
