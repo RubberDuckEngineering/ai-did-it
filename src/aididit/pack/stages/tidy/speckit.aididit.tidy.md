@@ -93,6 +93,7 @@ Most of Tidy is autonomous by design: board moves follow the adapter, filing fol
    - `<retro.directory>/<lane-id>/*.md` from `origin/<delivery.default_branch>` (Ideate, Draft, Iterate, Deliver).
    - Investigate's retro, from the handoff note or the `## Retro` comment on the work item.
    - The QA record, the finding refs, and any candidates Investigate carried forward.
+   - The primer record, `specs/<feature>/pattern-primer.json` from `origin/<delivery.default_branch>`, if it exists (`.specify/extensions/aididit/shared/disciplines/pattern-primer.md`): for each play, did a During signal (a `watch` bullet) fire in this lane, as the retros, the QA record or the findings show? If one did, record the lesson as an action owned by `tidy`, with its evidence pointer (`retro.md`); if none did, record nothing. No file, or `unmatched`, adds nothing.
 
    Each action should carry an owner stage and an evidence pointer (`retro.md`). Tidy executes the actions owned by `tidy`. An action owned by an earlier stage that was never done is reported, and filed as a follow-up if it still matters. A lane with no retro files is itself a finding: name which stages produced none.
 6. **Work item and related items.** `read_item` the work item. Read the `## Related Work Items` table in `specs/<feature>/spec.md` (Draft's triage of what this delivery resolves) and the item's links.

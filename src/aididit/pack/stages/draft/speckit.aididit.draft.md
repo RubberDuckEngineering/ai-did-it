@@ -26,7 +26,7 @@ Load reference material only when the step needs it.
 |---|---|
 | Step 0, Step 1 | `.specify/extensions/aididit/aididit-config.yml`; in a lane, `.specify/extensions/aididit/shared/lane-contract.md` |
 | Any decision gate | `.specify/extensions/aididit/shared/practitioner-panel.md` (in a lane, or to gather options for an architectural question) |
-| Phase 1 Specify | `.specify/extensions/aididit/shared/disciplines/bdd.md` |
+| Phase 1 Specify | `.specify/extensions/aididit/shared/disciplines/bdd.md`; to prime the story, `.specify/extensions/aididit/shared/disciplines/pattern-primer.md` |
 | Phase 4 Tasks | `.specify/extensions/aididit/shared/disciplines/tdd.md` |
 | Phase 5 Analyze loop | `.specify/extensions/aididit/shared/pipeline-guide.md` § Analyze practice |
 | Phase 6 Team review | `.specify/extensions/aididit/shared/panel-guide.md` Part 2 |
@@ -121,6 +121,7 @@ Then check the spec against these rules before moving on:
 - **Constitution beats a weaker criterion.** If a work item threshold is weaker than a constitution principle (for example 80% where the constitution says 100%), encode the constitution value and annotate the line: `(constitution principle <N> override; work item said <original>)`. Analyze cannot see this drift because the tracker is not a spec artifact.
 - **Blocked-item overlap.** For each item this one blocks, compare its summary with the spec's requirements. If they overlap, note it in the spec and route "is the downstream item still needed?" through **Decide**.
 - **Skip carryover.** Grep earlier specs and the git log for skipped or deferred tests that name this work item. If any exist, read the deferred contract before clarify and note the carryover in the spec.
+- **Prime the story.** Run `.specify/extensions/aididit/shared/disciplines/pattern-primer.md` once for this story, with `station: draft`. It hands back at most 3 plays, or `unmatched`, which is a valid answer. Write the handoff to `specs/<feature>/pattern-primer.json` and check it with `python .specify/extensions/aididit/scripts/validate-handoff.py --contract pattern-primer specs/<feature>/pattern-primer.json` (exit 1: fix the handoff and check it again; never use a handoff that fails). Land each play's Before bullets (its `guard` list) in the spec's `## Notes`, and its After bullets (`proof`) as acceptance rows to verify. Investigate and Tidy read the same file, so nothing primes the story twice.
 
 ---
 

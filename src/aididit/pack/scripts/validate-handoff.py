@@ -5,8 +5,11 @@ Usage:
 
 The handoff is a JSON object. The contract (`contracts/<name>.json` beside the scripts folder) says which
 fields it has, their types and allowed values, and where the word `unknown` is a valid answer instead of a
-forced guess. A contract checks shape, not truth: the truth comes from the evidence a handoff cites, and a
-script, never a model, confirms it. Each evidence entry is one of:
+forced guess. A list field may carry `min_items`, `max_items` and an `items` rule for each item, an object
+field a `fields` rule for each key, and a contract `rules` between fields (when one field has a value,
+another list has a size): an error then names its place, as in `plays[0].guard[1]`. A contract checks shape,
+not truth: the truth comes from the evidence a handoff cites, and a script, never a model, confirms it. Each
+evidence entry is one of:
 
     {"kind": "file",  "ref": "<path under --root>"}                         the file exists
     {"kind": "test",  "ref": "<path>::<test name>" or "<path>::<Class>::<test name>"}
@@ -192,6 +195,7 @@ def validate(handoff: object, contract: dict, root: Path) -> list[str]:
             errors += _evidence_errors(handoff, contract, root)
         else:
             errors += _field_errors(name, handoff, rule, contract)
+    errors += _rule_errors(handoff, contract)
     errors += [
         f"{neutralise(name)}: unexpected field" for name in sorted(set(handoff) - set(contract["fields"]))
     ]
@@ -201,9 +205,14 @@ def validate(handoff: object, contract: dict, root: Path) -> list[str]:
 def _field_errors(name: str, handoff: dict, rule: dict, contract: dict) -> list[str]:
     if name not in handoff:
         return [f"{name}: required field is missing"] if rule.get("required") else []
-    value = handoff[name]
+    return _value_errors(name, handoff[name], rule, contract)
+
+
+def _value_errors(path: str, value: object, rule: dict, contract: dict) -> list[str]:
+    """The errors in one value against its rule: its type and allowed values, then the items of a list and
+    the fields of an object, each named by its path (`plays[0].guard[1]`)."""
     if not _is_type(value, rule["type"]):
-        return [f"{name}: expected {rule['type']}, got {type_name(value)}"]
+        return [f"{path}: expected {rule['type']}, got {type_name(value)}"]
     unknown = contract["unknown"] if rule.get("unknown") else None
     if value == unknown:
         return []
@@ -212,16 +221,63 @@ def _field_errors(name: str, handoff: dict, rule: dict, contract: dict) -> list[
             rule["const"], rule["const"]
         )
         if value != wanted:
-            return [f"{name}: expected {json.dumps(wanted)}, got {_show(value)}"]
+            return [f"{path}: expected {json.dumps(wanted)}, got {_show(value)}"]
     if rule.get("nonempty") and not value.strip():
-        return [f"{name}: must not be empty"]
+        return [f"{path}: must not be empty"]
     if "enum" in rule and value not in rule["enum"]:
         options = [*rule["enum"], *([unknown] if unknown else [])]
-        return [f"{name}: {_show(value)} is not one of: {', '.join(options)}"]
+        return [f"{path}: {_show(value)} is not one of: {', '.join(options)}"]
     if "pattern" in rule and not re.fullmatch(rule["pattern"], value):
         also = f" ({unknown} is also accepted)" if unknown else ""
-        return [f"{name}: {_show(value)} does not match {rule['pattern']}{also}"]
+        return [f"{path}: {_show(value)} does not match {rule['pattern']}{also}"]
+    if rule["type"] == "list":
+        return _list_errors(path, value, rule, contract)
+    if rule["type"] == "object":
+        return _object_errors(path, value, rule.get("fields"), contract)
     return []
+
+
+def _list_errors(path: str, items: list, rule: dict, contract: dict) -> list[str]:
+    """The size of a list (`min_items`, `max_items`) and each item against the rule in `items`."""
+    errors: list[str] = []
+    if "min_items" in rule and len(items) < rule["min_items"]:
+        errors.append(f"{path}: too few items: {len(items)} (at least {rule['min_items']})")
+    if "max_items" in rule and len(items) > rule["max_items"]:
+        errors.append(f"{path}: too many items: {len(items)} (at most {rule['max_items']})")
+    if "items" in rule:
+        for index, item in enumerate(items):
+            errors += _value_errors(f"{path}[{index}]", item, rule["items"], contract)
+    return errors
+
+
+def _object_errors(path: str, value: dict, fields: dict | None, contract: dict) -> list[str]:
+    """The fields of a nested object against its `fields`; an object with no `fields` rule takes any keys."""
+    if fields is None:
+        return []
+    errors: list[str] = []
+    for name, rule in fields.items():
+        if name in value:
+            errors += _value_errors(f"{path}.{name}", value[name], rule, contract)
+        elif rule.get("required"):
+            errors.append(f"{path}.{name}: required field is missing")
+    errors += [f"{path}.{neutralise(key)}: unexpected field" for key in sorted(set(value) - set(fields))]
+    return errors
+
+
+def _rule_errors(handoff: dict, contract: dict) -> list[str]:
+    """The contract's `rules`: when a field has a given value, another list must have a size the rule names.
+    A rule waits (says nothing) while its field is missing, of another type or another value, or its list is
+    not a list: those are reported by the field checks."""
+    errors: list[str] = []
+    for rule in contract.get("rules", []):
+        flag, wanted = handoff.get(rule["when"]["field"]), rule["when"]["equals"]
+        target = handoff.get(rule["then"]["field"])
+        if type(flag) is not type(wanted) or flag != wanted or not isinstance(target, list):
+            continue
+        low, high = rule["then"].get("min_items", len(target)), rule["then"].get("max_items", len(target))
+        if not low <= len(target) <= high:
+            errors.append(f"{rule['then']['field']}: {rule['error']}")
+    return errors
 
 
 def _evidence_errors(handoff: dict, contract: dict, root: Path) -> list[str]:

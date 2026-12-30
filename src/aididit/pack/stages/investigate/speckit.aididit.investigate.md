@@ -58,6 +58,7 @@ The only files this stage writes are runtime state: the lane folder under `.spec
 |---|---|
 | Phase 0 | `.specify/extensions/aididit/aididit-config.yml`; in a lane, `.specify/extensions/aididit/shared/lane-contract.md` and the handoff note |
 | Phase 1b, Phase 2 | Your agent's web search and fetch tools, for cited interpretations |
+| Phase 1b | `.specify/extensions/aididit/shared/disciplines/pattern-primer.md` (the After bullets of the primed plays) |
 | Phase 4, Phase 6 | `.specify/extensions/aididit/shared/board-adapters.md` |
 | Step 7 Retro | `.specify/extensions/aididit/shared/retro.md` |
 | Step 8 Handoff | `.specify/extensions/aididit/shared/disciplines/prompt-crafting.md`, `.specify/extensions/aididit/shared/lane-runner.md` |
@@ -157,6 +158,8 @@ For each acceptance criterion find **direct observable evidence** in the running
 ```text
 AC → observable → how it was checked → measured result → VERDICT
 ```
+
+**Primed plays.** If `specs/<feature>/pattern-primer.json` exists, each play's After bullets (its `proof` list, `.specify/extensions/aididit/shared/disciplines/pattern-primer.md`) are rows of this checklist, checked like any acceptance criterion: the observable, how it was checked, the measured result, the verdict. A play whose `fallback` condition tripped is a finding. No file, or `unmatched`, adds no rows.
 
 Evidence, strongest first:
 
