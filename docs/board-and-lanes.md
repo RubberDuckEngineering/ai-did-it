@@ -170,9 +170,14 @@ The scan does not read the project's config: Assemble passes `--batch-size` and 
 the project's limit.
 
 The aggregate report, and the orchestrator resume file, list every lane that was resumed and what was
-redone. At the start of a run Assemble also reads an existing resume file as data, after the scan: the
-ledgers decide what to relaunch, a missing or stale file is no error, and an existing file is never deleted
-or edited there (the run's first rewrite replaces it).
+redone. At the start of a run Assemble also reads an existing resume file as data, after the scan, for the
+queue order, the serialized groups and the reasons lanes are `BLOCKED`, to report them and to order the
+relaunch. Lanes update that file, so a value in it is a claim: a lane's allowed paths come from its handoff
+note and its persisted kickoff, and the merge conditions from `delivery.merge`, never from the file. Where
+the file differs, Assemble prints one `RESUME-FILE-MISMATCH <lane-id> <field>` line per lane and field
+(never the file's text), tells you, and uses the sources. A `BLOCKED` mark may hold a lane back until you
+look; it never releases or relaunches one. The ledgers decide what runs, a missing or stale file is no
+error, and an existing file is never deleted or edited there (the run's first rewrite replaces it).
 
 ## 💾 Saving Work Off the Machine
 

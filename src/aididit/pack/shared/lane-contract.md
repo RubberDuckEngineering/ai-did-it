@@ -175,7 +175,7 @@ as at: <UTC time> / <HEAD SHA of the lane branch>
 1. <step>
 ```
 
-**Report** (wherever a stage says "report to" the orchestrator or the `report to:` address): append a `REPORT` entry to `.specify/aididit/lanes/<lane-id>/ledger.md` and update `.specify/aididit/lanes/ORCHESTRATOR-RESUME.md`.
+**Report** (wherever a stage says "report to" the orchestrator or the `report to:` address): append a `REPORT` entry to `.specify/aididit/lanes/<lane-id>/ledger.md` and update `.specify/aididit/lanes/ORCHESTRATOR-RESUME.md`, a mirror for a person: Assemble never takes a lane's allowed paths or merge conditions from it (Assemble, Phase 0e).
 
 The handoff note is always this format. The prompt that starts the next session is a separate file, `.specify/aididit/lanes/<lane-id>/<next-link>.prompt.md`, written per `.specify/extensions/aididit/shared/disciplines/prompt-crafting.md` (§2 step 4).
 
