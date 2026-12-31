@@ -90,6 +90,9 @@ lanes:
 # model_bins entry) that needs its own key: name that one variable here, exactly, never a forge, agent or
 # provider credential (GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_ASKPASS, ANTHROPIC_API_KEY,
 # ANTHROPIC_AUTH_TOKEN). The value is then written in model_env in this file, so keep this file private.
+# One more exception, no exemption needed: ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN may be set to exactly
+# `local` (a fixed placeholder that authenticates nothing) when the SAME alias's ANTHROPIC_BASE_URL in model_env
+# is a local endpoint: localhost, 127.x.x.x, [::1] or one bare host name such as floor-coder, http or https.
 # model_env_auth:
 #   model-b: LOCAL_ENDPOINT_KEY
 

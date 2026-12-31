@@ -40,7 +40,8 @@
 # plus what the config gives its alias, and nothing else, so the caller's credentials never reach it. The dry
 # run lists the names it dropped as "DRY-RUN-DROPPED: NAME,NAME" (names only, sorted). A model_env entry of a
 # floor alias that names a credential is rejected when the config loads, unless model_env_auth.<alias> exempts
-# that one variable for a local model (one with a model_bins entry).
+# that one variable for a local model (one with a model_bins entry). The one other exception: ANTHROPIC_API_KEY or
+# ANTHROPIC_AUTH_TOKEN set to exactly `local` when the same alias's ANTHROPIC_BASE_URL is a local endpoint.
 #
 # Output on success: SPAWNED lane=<lane> link=<link> pid=<pid> log=<path>
 # Exit codes: 0 ok, 2 usage/validation error (including a malformed model map or station config),
@@ -80,6 +81,16 @@ readonly FLOOR_UNREPORTED=(_ PWD OLDPWD SHLVL PSModulePath)
 readonly CREDENTIAL_SUFFIX_RULE='it ends in _TOKEN, _KEY, _SECRET or _PASSWORD'
 readonly CREDENTIAL_NAMED_RULE='it is TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOCK or GIT_ASKPASS'
 readonly NEVER_EXEMPT_TEXT='GH_TOKEN, GITHUB_TOKEN, SSH_AUTH_SOCK, GIT_ASKPASS, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN'
+# The one credential-shaped value a floor child may hold: the fixed placeholder `local`, for exactly these two
+# names (case-sensitive), on an alias whose own ANTHROPIC_BASE_URL is a local endpoint. It authenticates
+# nothing: it is a fixed public word, and the endpoint is this machine or the floor network. A local endpoint is
+# `http` or `https` (lower case), then `localhost`, a literal 127.x.x.x (no leading zeros), `[::1]` or ONE bare
+# lower-case word (`floor-coder`: no dot, so no public name), no user name, an optional port, an optional path.
+readonly PLACEHOLDER_KEY='local'
+readonly PLACEHOLDER_NAMES=(ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN)
+readonly BASE_URL_NAME='ANTHROPIC_BASE_URL'
+readonly OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+readonly LOCAL_URL_PATTERN="^https?://(localhost|127(\\.${OCTET}){3}|\\[::1\\]|[a-z]([a-z0-9-]{0,61}[a-z0-9])?)(:[1-9][0-9]{0,4})?(/[A-Za-z0-9._~/:@%?=&#+,-]*)?\$"
 readonly ENTRY_PATTERN='^[[:space:]]+([A-Za-z0-9][A-Za-z0-9._-]*):[[:space:]]*(.*)$'
 readonly ENV_KEY_PATTERN='^([A-Za-z0-9_-]+)\.([A-Za-z_][A-Za-z0-9_]*)$'
 # Line breaks other than LF and CRLF: VT, FF, FS, GS, RS, NEL, U+2028 and U+2029 (as UTF-8 bytes). A lone CR is
@@ -211,12 +222,12 @@ windows_name_any_case() {
 }
 
 # The model map: one row per "key: value" line of the model and station sections, kept in parallel arrays.
-cfg_section=() cfg_key=() cfg_value=()
+cfg_section=() cfg_key=() cfg_value=() cfg_raw=()
 
 load_model_map() {
     [ -f "$CONFIG_FILE" ] || return 0
     local LC_ALL=C
-    local line section="" key value model name known_link candidate need text
+    local line before_comment section="" key value raw model name known_link candidate need text
     # Read as text, whole, so that the same line breaks are looked at as in the PowerShell script: LF and CRLF
     # end a line, and a config holding any other line break is malformed (nothing of it is echoed).
     text="$(cat -- "$CONFIG_FILE"; printf x)"
@@ -236,7 +247,10 @@ load_model_map() {
             station_executors|station_models|station_escalation|station_needs) ;;
             *) continue ;;
         esac
+        before_comment="$line"
         line="${line%%[[:space:]]#*}"
+        # the space that ran up to a comment is not part of the value as written
+        if [ "$line" != "$before_comment" ]; then line="${line%"${line##*[![:space:]]}"}"; fi
         if [[ ! "$line" =~ $ENTRY_PATTERN ]]; then
             line="${line#"${line%%[![:space:]]*}"}"
             line="${line%"${line##*[![:space:]]}"}"
@@ -244,6 +258,7 @@ load_model_map() {
         fi
         key="${BASH_REMATCH[1]}"
         value="${BASH_REMATCH[2]}"
+        raw="$value" # the text as written (the comment cut off): the placeholder must be spelled exactly
         value="${value%"${value##*[![:space:]]}"}"
         case "$value" in
             \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
@@ -290,6 +305,7 @@ load_model_map() {
         cfg_section+=("$section")
         cfg_key+=("$key")
         cfg_value+=("$value")
+        cfg_raw+=("$raw")
     done <<<"$text"
 }
 
@@ -372,9 +388,26 @@ credential_rule() {
     esac
 }
 
+# placeholder_ok <alias> <name> <raw>: whether this model_env row is the fixed placeholder on a local endpoint:
+# the name is exactly one of PLACEHOLDER_NAMES, the value as written is exactly `local`, and every
+# ANTHROPIC_BASE_URL row of the same alias (at least one) is a local endpoint. Anything else: no.
+placeholder_ok() {
+    local LC_ALL=C alias="$1" name="$2" raw="$3" i found=0
+    in_list "$name" "${PLACEHOLDER_NAMES[@]}" || return 1
+    [ "$raw" = "$PLACEHOLDER_KEY" ] || return 1
+    for ((i = 0; i < ${#cfg_section[@]}; i++)); do
+        if [ "${cfg_section[i]}" = "model_env" ] && [ "${cfg_key[i]}" = "$alias.$BASE_URL_NAME" ]; then
+            [[ "${cfg_value[i]}" =~ $LOCAL_URL_PATTERN ]] || return 1
+            found=1
+        fi
+    done
+    [ "$found" -eq 1 ]
+}
+
 # check_floor_alias_env <alias>: a floor child holds no credentials, so a floor alias's model_env may not
-# name one. The one exemption: model_env_auth.<alias> names ONE plain variable for a local alias (one with a
-# model_bins entry), exact and case-sensitive, never a forge, agent or provider credential.
+# name one. Two exemptions. model_env_auth.<alias> names ONE plain variable for a local alias (one with a
+# model_bins entry), exact and case-sensitive, never a forge, agent or provider credential. And the fixed
+# placeholder (see PLACEHOLDER_KEY) for ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN on a local endpoint.
 check_floor_alias_env() {
     local alias="$1" auth exempt="" upper name rule i
     auth="$(model_map_get model_env_auth "$alias")"
@@ -395,7 +428,7 @@ check_floor_alias_env() {
         if [ "${cfg_section[i]}" = "model_env" ] && [ "${cfg_key[i]%%.*}" = "$alias" ]; then
             name="${cfg_key[i]#*.}"
             rule="$(credential_rule "$name")"
-            if [ -n "$rule" ] && [ "$name" != "$exempt" ]; then
+            if [ -n "$rule" ] && [ "$name" != "$exempt" ] && ! placeholder_ok "$alias" "$name" "${cfg_raw[i]}"; then
                 fail_config "model_env: alias '$(shown "$alias")' sets $name, a credential name ($rule); a floor child holds no credentials"
             fi
         fi
