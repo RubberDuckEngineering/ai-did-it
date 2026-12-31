@@ -81,6 +81,10 @@ REGISTRY = {
         "prints rule names and counts; a line is written only after every field passed a fixed pattern",
     ),
     "record-incident": ("fixed", "prints a fixed rule text per field; the values are pattern-checked"),
+    "score-handoffs": (
+        "fixed",
+        "prints a contract name and a version that a strict ASCII pattern matched, and counts",
+    ),
     "resume-point": ("fixed", "prints a task id that matched T followed by digits, and two counts"),
     "verify-quote": (
         "fixed",
