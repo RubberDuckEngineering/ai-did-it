@@ -152,6 +152,7 @@ start and no finish was cut off.
 | `NEXT` | Starts the next link of a lane whose previous link finished, exactly once |
 | `ASK` | The link was cut off twice in a row: never retried. Assemble records `ASKED` and tells you |
 | `HELD`, `RUNNING`, `AWAIT-MERGE` | Left alone, and listed in the report |
+| `UNREADABLE` | The lane's `ledger.md` holds bytes that are not UTF-8, so the scan cannot read it: the lane is left alone, named in the report, and the other lanes are scanned as usual. It never makes the scan exit 1 on its own |
 
 A link counts as still running only if its `SPAWNED` entry carries the current boot's marker and its
 pid is alive, because after a reboot an old pid can belong to an unrelated process.
@@ -250,7 +251,9 @@ scan needs: a `REBUILT` ledger entry that says which branch, which commit and wh
 `FINISH` it could not know, and a minimal handoff note. The scan then starts Iterate on the branch, which
 reads the boxes and carries on at the first unfinished task. The script is read-only on the remote (a fetch
 updates only this clone's own remote-tracking refs), never runs `gh`, and writes only under
-`.specify/aididit/lanes/`.
+`.specify/aididit/lanes/`. A branch name is the remote's, and anyone who can push can choose it, so the
+list shows it escaped (a character that hides, forges a line or passes for a tag prints as `\xNN`,
+`\uNNNN` or `\UNNNNNNNN`); git is still asked for the real name.
 
 Two things to know. A rebuilt lane has **no allowed paths** until you fill them in its `handoff.md`, so a later
 crash stops and asks (`no-areas`) rather than guessing. And with the markdown board the board file is lost

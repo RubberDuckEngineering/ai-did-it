@@ -35,6 +35,11 @@ it held:
     KNOWN <branch> lane=<id>      a lane folder already names this branch
     UNPLACED <branch> reason=no-tasks|several-tasks|no-item|item-done|no-task-lines|lane-id-taken
 
+A branch name is the remote's, and anyone who can push can choose it: every name printed here (the branch,
+the item, the lane) goes through `neutralise` (`push-branch.py`), so a character that hides, forges a line or
+passes for a tag shows as `\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`. Only the printing is escaped: git is asked for
+the real name.
+
 A branch's tasks.md is the one the branch added or changed against the default branch, not every spec the
 default branch carries. `--rebuild` writes, for each LANE, `<lanes-dir>/<lane-id>/ledger.md` (a `REBUILT`
 entry saying which branch, at which commit and when, and nothing else: no FINISH, no START) and
@@ -45,7 +50,8 @@ worktree and composes the prompt. Every value written to a ledger passes through
 
 Exit codes (EXIT_MEANINGS): 0 nothing waits for a person, or every lane was rebuilt; 1 a lane is listed and
 not rebuilt, its PR state is unknown, or its lane id is taken; 2 not a repository, or a bad argument; 3 the
-remote could not be read, and nothing was listed or written.
+remote could not be read (the fetch failed, or did not answer within FETCH_TIMEOUT), and nothing was listed
+or written.
 """
 
 from __future__ import annotations
@@ -73,6 +79,7 @@ def _load(name: str):
 aside = _load("set-aside")  # the ledger writer, the lane-id rule and the handoff reader this script shares
 point = _load("resume-point")  # the tasks.md reader
 safe_field = aside.safe_field
+neutralise = _load("push-branch").neutralise  # what is PRINTED from a remote's text; git gets the real name
 
 TASKS_PATH = re.compile(r"^specs/[^/]+/tasks\.md$")
 LEDGER_BRANCH = re.compile(r"\bbranch=(\S+)")
@@ -172,7 +179,8 @@ def known_lanes(lanes_dir: Path) -> dict[str, str]:
 def _branches(run, repo: Path, remote: str, default: str) -> list[str]:
     prefix = f"refs/remotes/{remote}/"
     out = _git(run, repo, "for-each-ref", "--format=%(refname)", prefix).stdout
-    names = [line[len(prefix) :] for line in out.splitlines() if line.startswith(prefix)]
+    # split on the newline only: `splitlines` also ends a line at U+2028 and others that a ref name may hold
+    names = [line[len(prefix) :] for line in out.split("\n") if line.startswith(prefix)]
     return sorted(name for name in names if name not in ("HEAD", default))
 
 
@@ -286,17 +294,17 @@ def _classify(run, args, branch: str, ctx: dict) -> tuple[str, dict]:
 
 
 def _describe(kind: str, branch: str, d: dict, sha: str) -> str:
-    shown = branch
+    shown = neutralise(branch)
     if kind == "LANE":
-        line = f"LANE {shown} item={d['ref']} lane={d['lane']} next={d['task']}"
-        line += f" done={d['done']} total={d['total']} sha={sha}"
+        line = f"LANE {shown} item={neutralise(d['ref'])} lane={neutralise(d['lane'])}"
+        line += f" next={neutralise(d['task'])} done={d['done']} total={d['total']} sha={sha}"
         return line + (f" closed-pr=#{d['closed']}" if d["closed"] else "")
     if kind == "HAS-PR":
-        return f"HAS-PR {shown} item={d['ref']} pr=#{d['pr']} state={d['state']}"
+        return f"HAS-PR {shown} item={neutralise(d['ref'])} pr=#{d['pr']} state={d['state']}"
     if kind in ("PR-UNKNOWN", "FINISHED"):
-        return f"{kind} {shown} item={d['ref']} reason={d['reason']}"
+        return f"{kind} {shown} item={neutralise(d['ref'])} reason={d['reason']}"
     if kind == "KNOWN":
-        return f"KNOWN {shown} lane={d['lane']}"
+        return f"KNOWN {shown} lane={neutralise(d['lane'])}"
     if kind == "UNPLACED":
         return f"UNPLACED {shown} reason={d['reason']}"
     return f"CRASH {shown}"
@@ -324,7 +332,11 @@ def main(
     if _git(run, args.repo, "rev-parse", "--git-dir").returncode != 0:
         print(f"rebuild-lanes: not a git repository: {args.repo}", file=sys.stderr)
         return 2
-    if _git(run, args.repo, "fetch", "--prune", args.remote, timeout=FETCH_TIMEOUT).returncode != 0:
+    try:
+        fetched = _git(run, args.repo, "fetch", "--prune", args.remote, timeout=FETCH_TIMEOUT).returncode == 0
+    except subprocess.TimeoutExpired:
+        fetched = False  # a fetch that does not answer is an unreachable remote, not a crash
+    if not fetched:
         print("STOP remote-unreachable")
         return 3
     default_ref = f"refs/remotes/{args.remote}/{args.default_branch}"
@@ -349,7 +361,7 @@ def main(
             write_lane(
                 args.lanes_dir, when, details["lane"], details["ref"], branch, sha, details["spec"], state
             )
-            print(f"REBUILT {branch} lane={details['lane']}")
+            print(f"REBUILT {neutralise(branch)} lane={neutralise(details['lane'])}")
         else:
             lanes_listed |= kind == "LANE"
             waiting |= kind in ("LANE", "PR-UNKNOWN") or details.get("reason") == "lane-id-taken"

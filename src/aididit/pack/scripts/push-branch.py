@@ -16,7 +16,9 @@ What it does, in order:
      `allow_ungated: true` the push is halted (fail closed). A malformed setting also halts it.
   3. Runs every gate (the config's, then any `--gate`) with a timeout. A gate that fails, times out or
      cannot start halts the push. Gate output is thrown away: only the gate's name and exit code are
-     recorded, so a scanner can never echo a secret into the ledger. Each gate is told what is about to
+     recorded, so a scanner can never echo a secret into the ledger. It goes to a file, not a pipe, so a
+     child the gate left running cannot hold a pipe open past the timeout (`reason=gate-timeout`, exit 4,
+     at the timeout on every OS). Each gate is told what is about to
      leave the machine: the environment variable AIDIDIT_PUSH_RANGE and any `{range}` in its arguments
      hold `<upstream>..<branch>`, or `<remote default>..<branch>` on the first push, or just `<branch>`
      when no remote-tracking ref is known (everything reachable). `--base <commit>` starts the range
@@ -48,6 +50,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +65,47 @@ FALLBACK_DEFAULTS = ("main", "master")
 UNSAFE_FIELD = re.compile(r"[^A-Za-z0-9._/+:@-]")
 FIELD_LIMIT = 100
 LABEL_LIMIT = 40
+TEXT_LIMIT = 500
+CUT_MARK = "...[cut]"
+# The escape below is a copy of peek-lane.py's, with U+180F added (as in validate-handoff.py): merge the
+# copies into one shared helper once the branches land (a follow-up ticket). It lives here, beside
+# `safe_field`, for the three scripts of this branch.
+# Escaped by Unicode category: control, format, unassigned, private use, surrogate, line and paragraph
+# separator. Every space but the plain one (category Zs) is escaped too. The tables are those of the Python
+# that runs this script: a character assigned in a newer Unicode than that is unassigned (Cn) here, and
+# escaped, which is the safe way to be wrong.
+ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+# Escaped whatever their category: the replacement character, the angle-bracket look-alikes, and the
+# characters Unicode files under letters and marks that draw nothing (variation selectors, the grapheme
+# joiner, Hangul and Braille blanks, Khmer inherent vowels, Mongolian free variation selectors).
+ESCAPED_CODES = frozenset(
+    {
+        0xFFFD,
+        0x2039,
+        0x203A,
+        0x2329,
+        0x232A,
+        0x27E8,
+        0x27E9,
+        0x3008,
+        0x3009,
+        0xFE64,
+        0xFE65,
+        0xFF1C,
+        0xFF1E,
+        0x034F,
+        0x115F,
+        0x1160,
+        0x17B4,
+        0x17B5,
+        0x2800,
+        0x3164,
+        0xFFA0,
+        *range(0x180B, 0x1810),
+        *range(0xFE00, 0xFE10),
+        *range(0xE0100, 0xE01F0),
+    }
+)
 CONFIG_FILE = ".specify/extensions/aididit/aididit-config.yml"
 EXIT_MEANINGS = {
     0: "pushed, or an unreachable or transient failure was recorded and the lane continues",
@@ -94,6 +138,39 @@ def safe_field(value: str, limit: int = FIELD_LIMIT) -> str:
     finished, so no value that came from outside may add a field or a line. `set-aside.py` uses this
     same function."""
     return UNSAFE_FIELD.sub("_", value)[:limit]
+
+
+def _escaped(character: str) -> bool:
+    """Whether the character is shown as an escape: not a tab, not the plain space, and not visible text."""
+    if character in "\t ":
+        return False
+    category = unicodedata.category(character)
+    return (
+        character in "<>"
+        or ord(character) in ESCAPED_CODES
+        or category in ESCAPED_CATEGORIES
+        or category == "Zs"
+    )
+
+
+def _escape(character: str) -> str:
+    code = ord(character)
+    if character == "\\":
+        return "\\\\"
+    if character == "\r":
+        return "\\r"
+    if not _escaped(character):
+        return character
+    if code < 0x100:
+        return f"\\x{code:02x}"
+    return f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
+
+
+def neutralise(text: str) -> str:
+    """The text made safe to SHOW (never to pass to git): cut, then every character that could form a tag or
+    hide text escaped. A branch, a lane folder or an item named by someone else is shown through this."""
+    escaped = "".join(_escape(character) for character in text[:TEXT_LIMIT])
+    return escaped + CUT_MARK if len(text) > TEXT_LIMIT else escaped
 
 
 class Halt(Exception):
@@ -214,11 +291,11 @@ def _default_branches(run, repo: Path, remote: str) -> tuple[str, ...]:
 def _refuse_bad_name(branch: str) -> None:
     """A name no ref can have (empty, a control character) or that could be read as a forced refspec."""
     if not branch or any(ord(char) < 32 or ord(char) == 127 for char in branch):
-        raise Halt(3, "PUSHREFUSED", " reason=bad-branch-name", f"{branch!r} is not a branch name", branch)
+        shown = f"'{neutralise(branch)}'"
+        raise Halt(3, "PUSHREFUSED", " reason=bad-branch-name", f"{shown} is not a branch name", branch)
     if branch.startswith(("+", "-")) or ":" in branch:
-        raise Halt(
-            3, "PUSHREFUSED", " reason=bad-branch-name", f"{branch!r} is not a safe branch name", branch
-        )
+        shown = f"'{neutralise(branch)}'"
+        raise Halt(3, "PUSHREFUSED", " reason=bad-branch-name", f"{shown} is not a safe branch name", branch)
 
 
 def _check_branch(run, repo: Path, remote: str, branch: str | None) -> str:
@@ -231,8 +308,9 @@ def _check_branch(run, repo: Path, remote: str, branch: str | None) -> str:
         branch = current.stdout.strip()
     _refuse_bad_name(branch)
     if branch in _default_branches(run, repo, remote):
+        shown = neutralise(branch)
         raise Halt(
-            3, "PUSHREFUSED", " reason=default-branch", f"{branch} is the default branch: not pushed", branch
+            3, "PUSHREFUSED", " reason=default-branch", f"{shown} is the default branch: not pushed", branch
         )
     return branch
 
@@ -245,20 +323,26 @@ def _label(gate) -> str:
 
 
 def _run_gates(run, repo: Path, gates: list, timeout: float, push_range: str) -> None:
+    """Run every gate. A gate's output goes to a file that is thrown away, not to a pipe: after the kill at
+    the timeout, `communicate()` on a pipe waits for an end of file, and a child the gate started (a stalled
+    scanner, an ssh helper) can hold that pipe open, so on Windows the timeout would never return. With no
+    pipe there is nothing to wait for, and the halt (`gate-timeout`, exit 4) comes at the timeout, as for
+    `_push`."""
     env = {**os.environ, "AIDIDIT_PUSH_RANGE": push_range}
     for gate in gates:
         name = _label(gate)
         argv = [part.replace(RANGE_PLACEHOLDER, push_range) for part in _argv(gate)]
-        try:
-            result = run(argv, cwd=repo, capture_output=True, timeout=timeout, env=env)
-        except subprocess.TimeoutExpired:
-            raise Halt(
-                4, "PUSHBLOCKED", f" reason=gate-timeout gate={name}", f"gate {name} timed out"
-            ) from None
-        except OSError:
-            raise Halt(
-                4, "PUSHBLOCKED", f" reason=gate-failed gate={name} exit=127", f"gate {name} cannot start"
-            ) from None
+        with tempfile.TemporaryFile() as sink:
+            try:
+                result = run(argv, cwd=repo, stdout=sink, stderr=subprocess.STDOUT, timeout=timeout, env=env)
+            except subprocess.TimeoutExpired:
+                raise Halt(
+                    4, "PUSHBLOCKED", f" reason=gate-timeout gate={name}", f"gate {name} timed out"
+                ) from None
+            except OSError:
+                raise Halt(
+                    4, "PUSHBLOCKED", f" reason=gate-failed gate={name} exit=127", f"gate {name} cannot start"
+                ) from None
         if result.returncode != 0:
             code = result.returncode
             raise Halt(
