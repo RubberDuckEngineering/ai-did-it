@@ -85,7 +85,7 @@ Rules:
 - `unmatched: true` goes with empty `plays`, `signals` and `runners_up`; `unmatched: false` needs at least one play.
 - A consumer rejects a handoff whose `contract` or `version` it does not know.
 
-Check it before anything uses it: `python .specify/extensions/aididit/scripts/validate-handoff.py --contract pattern-primer <handoff.json>`. Exit 0 is valid. Exit 1 prints one error per line: fix the handoff and check it again, and never use one that fails. Exit 2 means the check could not run.
+Check it before anything uses it: `python .specify/extensions/aididit/scripts/validate-handoff.py --contract pattern-primer <handoff.json>`. Count your tries from 1 and add `--attempt <n>` (in a lane also `--events .specify/aididit/lanes/<lane-id>/events.jsonl --lane <lane-id>`). Exit 0 is valid. Exit 1 prints one error per line: fix the handoff and check it again as the next try, and never use one that fails. Exit 3 means the third try (or the `--max-attempts` you gave) failed: stop, the errors are printed, and the lane is waiting on a human. Exit 2 means the check could not run: stop.
 
 ## Where each stage uses the handoff
 

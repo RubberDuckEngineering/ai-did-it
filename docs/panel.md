@@ -111,17 +111,28 @@ text, so a key, a value, a path or a test name is never echoed as written: every
 plain one, a variation selector), that looks like an angle bracket, or is `<`, `>` or a backslash is shown
 as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. A key with a newline, a bidi override or hidden tag characters
 cannot forge a second line or smuggle text to the reader. Escaping covers what the validator prints; the
-evidence checks are unchanged. The exit code is `0` for a valid handoff, `1` for an invalid one, and `2`
-for a usage problem. Every check also prints one log line, and appends it to `--log` when that is given,
-naming the contract and its version (never anything the handoff said):
+evidence checks are unchanged. The exit code is `0` for a valid handoff, `1` for an invalid one, `2`
+for a usage problem, and `3` for an invalid one on the last try (below). Every check also prints one log
+line, and appends it to `--log` when that is given, naming the contract and its version (never anything the
+handoff said):
 
 ```text
 - 2026-12-29T14:44Z HANDOFFCHECK contract=panel-verdict version=1 result=failed errors=2
 ```
 
-This is the first slice. Still to build: sending an invalid handoff back with its errors up to a retry
-limit and turning the last failure into a "needs you" event, other contracts, other kinds of evidence,
-wiring the check into the panel steps, and scoring each contract's failure rate from the log.
+**A retry limit, and a "needs you" event.** The caller counts its tries from 1 and passes
+`--attempt <n>`; the limit is `--max-attempts` (default 3). An invalid handoff below the limit exits `1`
+with its errors: send it back and check it again as the next try. On the last try it exits `3` with its
+errors, and with `--events <file> --lane <lane-id>` (in a lane,
+`.specify/aididit/lanes/<lane-id>/events.jsonl`) it appends one `needs-human` event through
+`emit-lane-event.py` and the caller stops: a human has been told. The event holds fixed words (link
+`handoff-check`, exit `3`), the lane, and the handoff's path (relative, as given), and nothing the handoff
+said. A try above the limit, an `--attempt` that is not 1 to 99, a lane or path that could not be an event,
+or an event that cannot be written exits `2`, so a confused caller never writes a second event. The log
+line then ends `attempt=<n> max=<m>`. Without `--attempt` nothing changes.
+
+This is the first slice. Still to build: other contracts, other kinds of evidence, wiring the check into
+the panel steps, and scoring each contract's failure rate from the log.
 
 ## 🔁 When Nobody Can Cite: the Grounding Retry Loop
 
