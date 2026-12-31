@@ -54,7 +54,9 @@ uv run ruff check src tests
    one term per line: real names and private terms, never handles. The same list checks commit
    authors and committers: `uv run python -m tools.check_commit_identity --denylist <file>`.
 8. **Keep docs and code in one change.** A behaviour change updates the README, the affected pack
-   files, the field guide in `docs/` and the CHANGELOG in the same commit.
+   files, the field guide in `docs/` and adds a changelog fragment (see
+   [Changelog fragments](#changelog-fragments)) in the same commit. Never edit `CHANGELOG.md` itself
+   in a pull request.
 9. **Diagrams wear the house style.** Every Mermaid diagram is a `flowchart` that copies the init line
    and `classDef` lines from [the brand book](docs/brand.md). `tests/test_diagrams.py` checks this and
    re-measures the palette's contrast against GitHub's light and dark themes. Its width check draws
@@ -67,11 +69,47 @@ uv run ruff check src tests
 11. **Every new guard gets a kill row** in [`docs/kill-tests.md`](docs/kill-tests.md), in the same
     commit, with its control observed green and its mutation observed red.
 
+## Changelog fragments
+
+Pull requests that each add their entry to the top of `CHANGELOG.md` conflict with one another, and
+GitHub runs no CI on a pull request that conflicts. So an entry is its own file, `changes/<branch-slug>.md`
+(the branch name lowercased, `a-z`, `0-9` and hyphens), and a pull request never edits `CHANGELOG.md`.
+`tests/test_changelog_unreleased.py` fails a pull request that puts an entry under `## [Unreleased]`, and
+fails one whose fragment is invalid.
+
+**Which changes need a fragment.** Add one when the change touches anything under `src/aididit/` that
+an installer, a lane or a reader of the pack would notice: a pack prompt, script, contract or config key, the
+CLI's behaviour, output, exit codes or the files it writes; and for a bug fix, a security fix, a removal or a
+rename of any of those. No fragment is needed for a change to tests only, to CI or the workflows, a
+dependency bump, a docs-only change that restates what is already true, or a refactor whose output and files
+are byte for byte what they were (say so in the pull request). When in doubt, add one. A check that fails a
+pull request which changes `src/aididit/` with no fragment needs the pull request's diff, so it is a
+workflow step still to come: until then a reviewer asks for the fragment.
+
+**The fragment.** Two lines of header, then one entry written as it will read in `CHANGELOG.md`
+(`- **Title.** What changed and why it matters.`, continuation lines indented two spaces):
+
+```markdown
+section: Fixed
+
+- **A refused push now records the real branch name.** A push refused because the branch is the
+  default branch was recorded as `branch=HEAD`. It now records the name.
+```
+
+The section is one of `Added`, `Changed`, `Removed`, `Fixed`, `Security`. The text is printable ASCII, one
+entry, no blank line and nothing that looks like a heading. Check it with
+`uv run python -m tools.fold_changelog --check`: it exits 1 when there are fragments to fold, 0 when there
+are none and 2 when one is invalid.
+
 ## Releasing
 
 1. Bump the version in `pyproject.toml`, `src/aididit/__init__.py`, `src/aididit/pack/extension.yml` and
    `src/aididit/pack/workflows/aididit-lane.yml` (a contract test checks they agree).
-2. Add a CHANGELOG entry.
+2. Fold the changelog fragments:
+   `uv run python -m tools.fold_changelog --release X.Y.Z --date YYYY-MM-DD` (add `--check` first to see
+   what it would do). It writes the `## [X.Y.Z] - YYYY-MM-DD` block under `## [Unreleased]`, sections in
+   the order Added, Changed, Removed, Fixed, Security and entries by file name, then deletes the fragments.
+   Read the result, then commit it with the version bump.
 3. Dry-run the release zip: `uv run python -m tools.build_pack_zip --out dist/aididit.zip`.
 4. Tag `vX.Y.Z` on main and push the tag. `.github/workflows/release.yml` checks that the tag
    matches the pack version, builds the zip, attests its build provenance and attaches it to a
