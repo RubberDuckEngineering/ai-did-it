@@ -53,7 +53,8 @@
     nothing else, so the caller's credentials never reach it. The dry run lists the names it dropped as
     "DRY-RUN-DROPPED: NAME,NAME" (names only, sorted). A model_env entry of a floor alias that names a
     credential is rejected when the config loads, unless model_env_auth.<alias> exempts that one variable
-    for a local model (one with a model_bins entry).
+    for a local model (one with a model_bins entry). The one other exception: ANTHROPIC_API_KEY or
+    ANTHROPIC_AUTH_TOKEN set to exactly `local` when the same alias's ANTHROPIC_BASE_URL is a local endpoint.
     The prompt is encoded as a single argv element; it is never evaluated by a shell.
 #>
 [CmdletBinding(PositionalBinding = $false)]
@@ -102,7 +103,18 @@ $FloorUnreported = @('_', 'PWD', 'OLDPWD', 'SHLVL', 'PSModulePath')
 $CredentialSuffixRule = 'it ends in _TOKEN, _KEY, _SECRET or _PASSWORD'
 $CredentialNamedRule = 'it is TOKEN, KEY, SECRET, PASSWORD, SSH_AUTH_SOCK or GIT_ASKPASS'
 $NeverExempt = @('GH_TOKEN', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK', 'GIT_ASKPASS', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')
-$EntryPattern = '^[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*):[ \t]*(.*)$'
+# The one credential-shaped value a floor child may hold: the fixed placeholder `local`, for exactly these two
+# names (case-sensitive), on an alias whose own ANTHROPIC_BASE_URL is a local endpoint. It authenticates
+# nothing: it is a fixed public word, and the endpoint is this machine or the floor network. A local endpoint is
+# `http` or `https` (lower case), then `localhost`, a literal 127.x.x.x (no leading zeros), `[::1]` or ONE bare
+# lower-case word (`floor-coder`: no dot, so no public name), no user name, an optional port, an optional path.
+# The same rule, character for character, as the bash script's.
+$PlaceholderKey = 'local'
+$PlaceholderNames = @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')
+$BaseUrlName = 'ANTHROPIC_BASE_URL'
+$Octet = '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+$LocalUrlPattern = "^https?://(localhost|127(\.$Octet){3}|\[::1\]|[a-z]([a-z0-9-]{0,61}[a-z0-9])?)(:[1-9][0-9]{0,4})?(/[A-Za-z0-9._~/:@%?=&#+,-]*)?\z"
+$EntryPattern ='^[ \t]+([A-Za-z0-9][A-Za-z0-9._-]*):[ \t]*(.*)$'
 $EnvKeyPattern = '^[A-Za-z0-9_-]+\.[A-Za-z_][A-Za-z0-9_]*$'
 
 function Stop-WithUsage([string]$Message) {
@@ -187,11 +199,12 @@ function Read-ModelMap {
         if ($line -cnotmatch '[^ \t]' -or $line -cmatch '^[ \t]*#') { continue }
         if ($line -cnotmatch '^[ \t]') { $section = ($line -split ':', 2)[0]; continue }
         if (-not (Test-InList $section $ModelSections)) { continue }
-        $line = $line -creplace '[ \t]#.*$', ''
+        $line = $line -creplace '[ \t]+#.*$', ''  # the space that ran up to a comment is not part of the value
         if ($line -cnotmatch $EntryPattern) {
             Stop-WithConfigError "unreadable line in $(Format-Shown $section): '$(Format-Shown ($line.Trim(' ', "`t")))' (expected 'key: value')"
         }
         $key = $Matches[1]
+        $written = $Matches[2]  # the text as written (the comment cut off): the placeholder must be spelled exactly
         $value = $Matches[2].TrimEnd(' ', "`t")
         if ($value -cmatch '^(["''])(.*)\1$') { $value = $Matches[2] }
         switch ($section) {
@@ -224,7 +237,7 @@ function Read-ModelMap {
                 }
             }
         }
-        $ModelRows.Add([pscustomobject]@{ Section = $section; Key = $key; Value = $value })
+        $ModelRows.Add([pscustomobject]@{ Section = $section; Key = $key; Value = $value; Raw = $written })
     }
 }
 
@@ -279,9 +292,26 @@ function Get-CredentialRule([string]$Name) {
     return ''
 }
 
-# A floor child holds no credentials, so a floor alias's model_env may not name one. The one exemption:
+# Whether this model_env row is the fixed placeholder on a local endpoint: the name is exactly one of
+# $PlaceholderNames, the value as written is exactly `local`, and every ANTHROPIC_BASE_URL row of the same alias
+# (at least one) is a local endpoint. Anything else: no.
+function Test-PlaceholderOk([string]$Alias, [string]$Name, [string]$Raw) {
+    if (-not (Test-InList $Name $PlaceholderNames)) { return $false }
+    if (-not (Test-Same $Raw $PlaceholderKey)) { return $false }
+    $found = $false
+    foreach ($row in $ModelRows) {
+        if ((Test-Same $row.Section 'model_env') -and (Test-Same $row.Key "$Alias.$BaseUrlName")) {
+            if ($row.Value -cnotmatch $LocalUrlPattern) { return $false }
+            $found = $true
+        }
+    }
+    return $found
+}
+
+# A floor child holds no credentials, so a floor alias's model_env may not name one. Two exemptions.
 # model_env_auth.<alias> names ONE plain variable for a local alias (one with a model_bins entry), exact and
-# case-sensitive, never a forge, agent or provider credential.
+# case-sensitive, never a forge, agent or provider credential. And the fixed placeholder (see $PlaceholderKey)
+# for ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN on a local endpoint.
 function Test-FloorAliasEnv([string]$Alias) {
     $auth = Get-ModelMapValue 'model_env_auth' $Alias
     $exempt = ''
@@ -301,7 +331,7 @@ function Test-FloorAliasEnv([string]$Alias) {
         if ((Test-Same $row.Section 'model_env') -and (Test-Same ($row.Key.Substring(0, $row.Key.IndexOf([char]'.'))) $Alias)) {
             $name = $row.Key.Substring($row.Key.IndexOf([char]'.') + 1)
             $rule = Get-CredentialRule $name
-            if ($rule -and -not (Test-Same $name $exempt)) {
+            if ($rule -and -not (Test-Same $name $exempt) -and -not (Test-PlaceholderOk $Alias $name $row.Raw)) {
                 Stop-WithConfigError "model_env: alias '$(Format-Shown $Alias)' sets $name, a credential name ($rule); a floor child holds no credentials"
             }
         }
