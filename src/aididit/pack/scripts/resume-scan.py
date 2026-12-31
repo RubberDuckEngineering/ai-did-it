@@ -21,6 +21,9 @@ One line per lane that needs attention, in lane-id order:
 A lane is named by its folder, and anyone with the box can make a folder: the name is shown escaped (a
 character that hides, forges a line or passes for a tag prints as `\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`).
 
+A ledger line ends at a line feed (or CRLF) and nowhere else: a free-text line that holds U+2028, a lone CR or
+another line break is one line, so it cannot start an entry the lane never wrote.
+
 An unreadable ledger is REPORTED, not read with replacement characters and not guessed at: the lane is
 named (never the bytes), nothing is started or asked for it, and every other lane is scanned as usual. It is
 a line for a person, like HELD, so it never makes the exit code 1 on its own.
@@ -64,7 +67,10 @@ def _load(name: str):
     return module
 
 
-neutralise = _load("push-branch").neutralise  # a lane folder's name is shown escaped, never as it came
+_push_branch = _load("push-branch")
+neutralise = _push_branch.neutralise  # a lane folder's name is shown escaped, never as it came
+split_lines = _push_branch.split_lines  # a ledger line ends at a line feed (or CRLF) and nowhere else
+read_exact = _push_branch.read_exact
 
 CHAIN = ("ideate", "draft", "iterate", "deliver", "investigate", "tidy")
 KINDS = ("START", "FINISH", "SPAWNED", "ASKED", "REBUILT")
@@ -91,7 +97,7 @@ class Entry(NamedTuple):
 def parse(text: str) -> list[Entry]:
     """The entry lines of one ledger; free text and malformed lines are not entries."""
     entries = []
-    for line in text.splitlines():
+    for line in split_lines(text):
         match = ENTRY.match(line)
         if not match:
             continue
@@ -244,7 +250,7 @@ def scan(
     for ledger in sorted(lanes_dir.glob("*/ledger.md")):
         lane = ledger.parent
         try:
-            entries = parse(ledger.read_text(encoding="utf-8"))
+            entries = parse(read_exact(ledger))
         except UnicodeDecodeError:
             lines.append(f"{UNREADABLE} {neutralise(lane.name)} {ledger.name} reason=not-utf-8")
             continue

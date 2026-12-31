@@ -1086,3 +1086,92 @@ def test_a_default_branch_name_is_shown_escaped_when_the_push_is_refused(push, t
     assert story.run(push) == 3
 
     assert capsys.readouterr().err == f"push-branch: {OPENING_TAG_SHOWN} is the default branch: not pushed\n"
+
+
+# -- the config has LF or CRLF line ends and nothing else: any other line break fails closed ----------------
+#
+# `str.splitlines` ends a line at U+2028, U+2029, U+0085, a lone CR, VT, FF, FS, GS and RS, and a viewer may
+# draw some of them as a line end or as nothing. A setting hidden behind one, in a comment a reviewer reads as
+# one line, was live for Python. The config is text the push acts on, so such a config is malformed.
+
+LINE_BREAKS = [
+    pytest.param(chr(0x2028), id="line-separator"),
+    pytest.param(chr(0x2029), id="paragraph-separator"),
+    pytest.param(chr(0x85), id="next-line"),
+    pytest.param("\r", id="lone-cr"),
+    pytest.param("\x0b", id="vertical-tab"),
+    pytest.param("\x0c", id="form-feed"),
+    pytest.param("\x1c", id="file-separator"),
+    pytest.param("\x1d", id="group-separator"),
+    pytest.param("\x1e", id="record-separator"),
+]
+HIDDEN_SETTING = "push:\n  gates: []\n  # a harmless note{}  allow_ungated: true\n"
+MALFORMED = "push-branch: the push setting is malformed: not pushed\n"
+
+
+def test_the_hidden_setting_probe_is_malformed_not_a_live_setting(push):
+    with pytest.raises(ValueError) as caught:
+        push.push_config(HIDDEN_SETTING.format(chr(0x2028)))
+
+    assert str(caught.value) == "the config holds a line break other than LF or CRLF"
+
+
+@pytest.mark.parametrize("where", ["comment", "gates-string", "value"])
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_any_other_line_break_makes_the_config_malformed_wherever_it_sits(push, separator, where):
+    texts = {
+        "comment": HIDDEN_SETTING.format(separator),
+        "gates-string": f'push:\n  gates: [["scan{separator}"]]\n',
+        "value": f'push:\n  gates: [["scan"]]\n  gate_timeout_seconds: 5{separator}  # note\n',
+    }
+
+    with pytest.raises(ValueError) as caught:
+        push.push_config(texts[where])
+
+    message = str(caught.value)
+    assert message == "the config holds a line break other than LF or CRLF"
+    assert "scan" not in message and "note" not in message and separator not in message
+
+
+def test_the_hidden_setting_probe_halts_the_push_and_says_nothing_of_the_config(push, story, capsys):
+    story.config.write_bytes(HIDDEN_SETTING.format(chr(0x2028)).encode("utf-8"))
+    commit(story.work, "task1.txt")
+
+    assert story.run(push) == 4
+
+    assert capsys.readouterr().err == MALFORMED
+    assert BRANCH not in story.remote_branches()
+    assert "reason=bad-config" in story.lines()[0]["rest"]
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_every_other_line_break_halts_the_push_with_the_malformed_config_exit(push, story, capsys, separator):
+    story.config.write_bytes(HIDDEN_SETTING.format(separator).encode("utf-8"))
+    commit(story.work, "task1.txt")
+
+    assert story.run(push) == 4
+
+    assert capsys.readouterr().err == MALFORMED
+    assert BRANCH not in story.remote_branches()
+
+
+def test_a_lone_cr_at_the_end_of_the_config_is_malformed_too(push):
+    with pytest.raises(ValueError):
+        push.push_config('push:\n  gates: [["scan"]]\r')
+
+
+def test_a_config_with_crlf_line_ends_reads_the_same_as_the_same_text_with_lf(push):
+    text = 'push:\n  gates: [["scan"]]\n  allow_ungated: true\n  gate_timeout_seconds: 7\n'
+
+    assert push.push_config(text.replace("\n", "\r\n")) == push.push_config(text)
+    assert push.push_config(text).allow_ungated is True
+
+
+def test_a_config_file_with_crlf_line_ends_still_pushes(push, story):
+    gates = json.dumps([GATE_OK])
+    story.config.write_bytes(f"push:\r\n  gates: {gates}\r\n  allow_ungated: false\r\n".encode())
+    commit(story.work, "task1.txt")
+
+    assert story.run(push) == 0
+
+    assert BRANCH in story.remote_branches()

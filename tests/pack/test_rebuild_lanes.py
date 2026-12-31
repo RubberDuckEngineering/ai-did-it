@@ -898,3 +898,83 @@ def test_a_branch_name_holding_a_line_separator_is_one_branch_not_two_and_cannot
 
 def test_a_branch_name_of_more_than_500_characters_is_shown_cut_and_marked(rebuild):
     assert rebuild._describe("CRASH", "k" * 600, {}, "abc1234") == "CRASH " + "k" * 500 + "...[cut]"
+
+
+# -- the items file, a changed path and a handoff note end a line at a line feed (or CRLF) and nowhere else --
+#
+# `str.splitlines` ends a line at U+2028, U+2029, U+0085, a lone CR, VT, FF, FS, GS and RS, and `read_text`
+# and a text-mode `git show` turn a lone CR into a line feed: one line became two, and the second could be
+# an item, a changed path, a task or a branch line that nobody wrote there.
+
+LINE_BREAKS = [
+    pytest.param(chr(0x2028), id="line-separator"),
+    pytest.param(chr(0x2029), id="paragraph-separator"),
+    pytest.param(chr(0x85), id="next-line"),
+    pytest.param("\r", id="lone-cr"),
+    pytest.param("\x0b", id="vertical-tab"),
+    pytest.param("\x0c", id="form-feed"),
+    pytest.param("\x1c", id="file-separator"),
+    pytest.param("\x1d", id="group-separator"),
+    pytest.param("\x1e", id="record-separator"),
+]
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_an_items_line_holding_another_line_break_is_one_item(rebuild, tmp_path, separator):
+    items = tmp_path / "items.tsv"
+    items.write_bytes(f"AID-4\tIn Progress{separator}AID-9\tDone\n".encode())
+
+    assert [ref for ref, _ in rebuild.read_items(items)] == ["AID-4"]
+
+
+def test_an_items_file_with_crlf_line_ends_reads_like_one_with_lf(rebuild, tmp_path):
+    items = tmp_path / "items.tsv"
+    items.write_bytes(b"AID-4\tIn Progress\r\nAID-9\tDone\r\n")
+
+    assert rebuild.read_items(items) == [("AID-4", "In Progress"), ("AID-9", "Done")]
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("specs/a/tasks.md{}specs/b/tasks.md\n", [], id="two-paths-in-one-name"),
+        pytest.param("specs/a{}b/tasks.md\n", ["specs/a{}b/tasks.md"], id="one-path-with-the-break-inside"),
+        pytest.param("specs/a/tasks.md\n", ["specs/a/tasks.md"], id="an-ordinary-path"),
+    ],
+)
+def test_a_changed_path_holding_another_line_break_is_one_path(rebuild, tmp_path, separator, text, expected):
+    def fake(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=text.format(separator), stderr="")
+
+    found = rebuild._tasks_file(fake, tmp_path, "origin", "main", "b")
+
+    assert found == [path.format(separator) for path in expected]
+
+
+def test_a_tasks_file_with_a_lone_cr_in_a_task_line_is_not_read_with_a_forged_done_box(
+    world, rebuild, capsys
+):
+    text = "# Tasks\n- [ ] T001 first\r- [X] T000 forged\n- [ ] T002 later\n"
+    world.branch("AID-4-cr", {"specs/001-demo/tasks.md": text, "specs/001-demo/spec.md": "spec\n"})
+    world.clone()
+
+    assert world.run(rebuild) == 1
+
+    assert any(
+        line.startswith("LANE AID-4-cr item=AID-4 lane=aid-4 next=T001 done=0 total=2 ")
+        for line in lines(capsys)
+    )
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_note_holding_another_line_break_cannot_start_a_branch_line_in_a_lane_folder(
+    rebuild, tmp_path, separator
+):
+    folder = tmp_path / "lanes" / "l1"
+    folder.mkdir(parents=True)
+    (folder / "handoff.md").write_bytes(
+        f"# Handoff\nnote{separator}- worktree: unset   branch: AID-4-rebuild\n".encode()
+    )
+
+    assert rebuild.known_lanes(tmp_path / "lanes") == {}

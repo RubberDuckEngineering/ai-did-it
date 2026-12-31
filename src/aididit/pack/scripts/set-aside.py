@@ -95,7 +95,10 @@ def _load(name: str):
 
 
 scan = _load("resume-scan")
-safe_field = _load("push-branch").safe_field  # one function for every script that writes a ledger line
+_push_branch = _load("push-branch")
+safe_field = _push_branch.safe_field  # one function for every script that writes a ledger line
+split_lines = _push_branch.split_lines  # a ledger line ends at a line feed (or CRLF) and nowhere else
+read_exact = _push_branch.read_exact
 
 
 PLACEHOLDER = re.compile(r"^[<{]|^none$", re.IGNORECASE)
@@ -329,7 +332,7 @@ def _append(ledger: Path, now: datetime, kind: str, fields: dict[str, object]) -
 
 def _crash_state(ledger: Path) -> tuple[str, str]:
     """(state, link): `crash` for a cut-off link, `twice`, `running`, or `none`."""
-    text = ledger.read_text(encoding="utf-8") if ledger.is_file() else ""
+    text = read_exact(ledger) if ledger.is_file() else ""
     action = scan.decide(scan.parse(text), False, scan._alive)
     kind, link = (action[0], action[1]) if action else ("", "none")
     return {"RESUME": "crash", "ASK": "twice", "RUNNING": "running"}.get(kind, "none"), link
@@ -356,7 +359,7 @@ def _check_git_state(run, repo: Path, expected: str | None) -> str:
 
 def _areas(handoff: Path, kickoff: Path) -> list[str]:
     for source, reader in ((handoff, areas_from_handoff), (kickoff, areas_from_kickoff)):
-        found = reader(source.read_text(encoding="utf-8")) if source.is_file() else None
+        found = reader(read_exact(source)) if source.is_file() else None
         if found:
             return found
     return []
@@ -365,7 +368,7 @@ def _areas(handoff: Path, kickoff: Path) -> list[str]:
 def _expected_branch(args, handoff: Path) -> str | None:
     if args.branch:
         return args.branch
-    found = BRANCH_LINE.search(handoff.read_text(encoding="utf-8")) if handoff.is_file() else None
+    found = BRANCH_LINE.search(read_exact(handoff)) if handoff.is_file() else None
     return found.group(1) if found else None
 
 
@@ -402,9 +405,9 @@ def _move(
 
 def _pending(ledger: Path) -> list[dict[str, str]]:
     """The set-aside branches the ledger records as not yet pushed, oldest first."""
-    text = ledger.read_text(encoding="utf-8") if ledger.is_file() else ""
+    text = read_exact(ledger) if ledger.is_file() else ""
     sets: dict[str, dict[str, str]] = {}
-    for line in text.splitlines():
+    for line in split_lines(text):
         match = LEDGER_ENTRY.match(line)
         if not match:
             continue
@@ -418,10 +421,10 @@ def _pending(ledger: Path) -> list[dict[str, str]]:
 
 
 def _all_set_aside(ledger: Path) -> list[tuple[dict[str, str], bool]]:
-    text = ledger.read_text(encoding="utf-8") if ledger.is_file() else ""
+    text = read_exact(ledger) if ledger.is_file() else ""
     waiting = {entry["branch"] for entry in _pending(ledger)}
     seen: dict[str, dict[str, str]] = {}
-    for line in text.splitlines():
+    for line in split_lines(text):
         match = LEDGER_ENTRY.match(line)
         if match and match.group("kind") == "SETASIDE":
             fields = dict(FIELD.findall(match.group("rest")))
@@ -435,7 +438,7 @@ def _all_set_aside(ledger: Path) -> list[tuple[dict[str, str], bool]]:
 def _push(run, args, repo: Path, entry: dict[str, str], ledger: Path) -> str:
     """Push one crash branch through push-branch.py, from a temporary worktree of it so a gate sees the
     leftover tree. Returns `yes`, `pending` (the remote was unreachable) or `no` (halted)."""
-    before = len(ledger.read_text(encoding="utf-8").splitlines()) if ledger.is_file() else 0
+    before = len(split_lines(read_exact(ledger))) if ledger.is_file() else 0
     holder = Path(tempfile.mkdtemp(prefix="aididit-crash-"))
     tree = holder / "tree"
     try:
@@ -454,7 +457,7 @@ def _push(run, args, repo: Path, entry: dict[str, str], ledger: Path) -> str:
         done = run(command, capture_output=True, text=True, check=False)
         if done.stderr:
             print(done.stderr.strip(), file=sys.stderr)
-        written = ledger.read_text(encoding="utf-8").splitlines()[before:]
+        written = split_lines(read_exact(ledger))[before:]
     finally:
         with contextlib.suppress(Stop):
             _git(run, repo, "worktree", "remove", "--force", str(tree))

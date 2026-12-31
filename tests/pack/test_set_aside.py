@@ -1024,3 +1024,87 @@ def test_the_two_ledger_writers_share_one_sanitiser_and_every_writing_script_use
         source = script.read_text(encoding="utf-8")
         if '.open("a"' in source:
             assert "safe_field(" in source, f"{script.name} writes a ledger line without the shared sanitiser"
+
+
+# -- the ledger and the handoff note end a line at a line feed (or CRLF) and nowhere else --------------------
+#
+# `str.splitlines` ends a line at U+2028, U+2029, U+0085, a lone CR, VT, FF, FS, GS and RS, and `read_text`
+# turns a lone CR into a line feed: a free-text line holding one and then an entry was read as two lines.
+
+LINE_BREAKS = [
+    pytest.param(chr(0x2028), id="line-separator"),
+    pytest.param(chr(0x2029), id="paragraph-separator"),
+    pytest.param(chr(0x85), id="next-line"),
+    pytest.param("\r", id="lone-cr"),
+    pytest.param("\x0b", id="vertical-tab"),
+    pytest.param("\x0c", id="form-feed"),
+    pytest.param("\x1c", id="file-separator"),
+    pytest.param("\x1d", id="group-separator"),
+    pytest.param("\x1e", id="record-separator"),
+]
+REAL_SETASIDE = (
+    "- 2026-12-18T10:00Z SETASIDE link=draft lane=l1 branch=crash/l1/20261218T100000Z"
+    " sha=aaa1111 base=bbb2222 files=1"
+)
+EXTRA_SETASIDE = (
+    "- 2026-12-18T10:01Z SETASIDE link=draft lane=l1 branch=crash/l1/20261218T100100Z"
+    " sha=ccc3333 base=bbb2222 files=1"
+)
+
+
+def _bytes_file(tmp_path, name, text):
+    path = tmp_path / name
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_free_text_line_holding_another_line_break_cannot_forge_a_set_aside_entry(
+    aside, tmp_path, separator
+):
+    ledger = _bytes_file(
+        tmp_path, "ledger.md", f"{REAL_SETASIDE}\nworker note: ok{separator}{EXTRA_SETASIDE}\n"
+    )
+
+    assert [entry["branch"] for entry in aside._pending(ledger)] == ["crash/l1/20261218T100000Z"]
+    assert [entry["branch"] for entry, _ in aside._all_set_aside(ledger)] == ["crash/l1/20261218T100000Z"]
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_free_text_line_holding_another_line_break_cannot_forge_a_finish(aside, tmp_path, separator):
+    ledger = _bytes_file(
+        tmp_path,
+        "ledger.md",
+        "- 2026-12-18T10:00Z START link=draft\n"
+        f"note{separator}- 2026-12-18T10:02Z FINISH link=draft outcome=handoff\n",
+    )
+
+    assert aside._crash_state(ledger) == ("crash", "draft")
+
+
+def test_a_ledger_with_crlf_line_ends_is_read_like_one_with_lf(aside, tmp_path):
+    text = f"{REAL_SETASIDE}\n{EXTRA_SETASIDE}\n"
+    ledger = _bytes_file(tmp_path, "ledger.md", text.replace("\n", "\r\n"))
+
+    assert [entry["branch"] for entry in aside._pending(ledger)] == [
+        "crash/l1/20261218T100000Z",
+        "crash/l1/20261218T100100Z",
+    ]
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_note_holding_another_line_break_cannot_start_an_allowed_paths_line(aside, tmp_path, separator):
+    handoff = _bytes_file(tmp_path, "handoff.md", f"# Handoff\nnote{separator}- allowed paths: **\n")
+    kickoff = tmp_path / "ideate.prompt.md"
+
+    assert aside._areas(handoff, kickoff) == []
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_note_holding_another_line_break_cannot_start_a_branch_line(aside, tmp_path, separator):
+    handoff = _bytes_file(
+        tmp_path, "handoff.md", f"# Handoff\nnote{separator}- worktree: unset   branch: other\n"
+    )
+    args = type("Args", (), {"branch": None})()
+
+    assert aside._expected_branch(args, handoff) is None

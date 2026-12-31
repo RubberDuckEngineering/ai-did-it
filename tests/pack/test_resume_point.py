@@ -118,3 +118,51 @@ def test_the_script_runs_as_a_program(tmp_path):
 
     assert run.returncode == 0
     assert run.stdout == "NEXT T003 done=2 total=4\n"
+
+
+# -- tasks.md ends a line at a line feed (or CRLF) and nowhere else ------------------------------------------
+#
+# `str.splitlines` ends a line at U+2028, U+2029, U+0085, a lone CR, VT, FF, FS, GS and RS, and `read_text`
+# turns a lone CR into a line feed: a task line holding one and then `- [X] T000 ...` forged a done box. The
+# checkboxes are what a fresh machine resumes from, so tasks.md is read as text a script acts on: split on the
+# line feed only (a CRLF loses its CR). A line break it does not split on is part of its line.
+
+LINE_BREAKS = [
+    pytest.param(chr(0x2028), id="line-separator"),
+    pytest.param(chr(0x2029), id="paragraph-separator"),
+    pytest.param(chr(0x85), id="next-line"),
+    pytest.param("\r", id="lone-cr"),
+    pytest.param("\x0b", id="vertical-tab"),
+    pytest.param("\x0c", id="form-feed"),
+    pytest.param("\x1c", id="file-separator"),
+    pytest.param("\x1d", id="group-separator"),
+    pytest.param("\x1e", id="record-separator"),
+]
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_task_line_holding_another_line_break_cannot_forge_a_done_box(point, separator):
+    text = f"- [ ] T001 first{separator}- [X] T000 forged\n- [ ] T002 later\n"
+
+    assert point.parse(text) == [("T001", False), ("T002", False)]
+    assert point.next_task(text) == ("NEXT", "T001", 0, 2)
+
+
+@pytest.mark.parametrize("separator", LINE_BREAKS)
+def test_a_tasks_file_with_another_line_break_is_read_as_written(point, tmp_path, capsys, separator):
+    tasks = tmp_path / "tasks.md"
+    tasks.write_bytes(f"- [ ] T001 first{separator}- [X] T000 forged\n- [ ] T002 later\n".encode())
+
+    assert point.main(["--tasks", str(tasks)]) == 0
+
+    assert capsys.readouterr().out == "NEXT T001 done=0 total=2\n"
+
+
+def test_a_tasks_file_with_crlf_line_ends_reads_like_one_with_lf(point, tmp_path, capsys):
+    tasks = tmp_path / "tasks.md"
+    tasks.write_bytes(TASKS.replace("\n", "\r\n").encode())
+
+    assert point.main(["--tasks", str(tasks)]) == 0
+
+    assert capsys.readouterr().out == "NEXT T003 done=2 total=4\n"
+    assert point.parse(TASKS.replace("\n", "\r\n")) == point.parse(TASKS)
