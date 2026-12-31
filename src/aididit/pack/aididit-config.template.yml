@@ -23,6 +23,33 @@ lanes:
   # resumes one at a time. [Inference] 2 is a starting value; measure before you raise it.
   resume_batch_size: 2
 
+# Per-link model routing for the claude and claude-remote runners (optional; read by spawn-lane.sh and
+# spawn-lane.ps1 at the start of every link, so an edit applies to the next link with no stage file
+# changed). With none of these sections a link runs exactly as before: `$AIDIDIT_CLAUDE_BIN` or `claude`.
+# Each section is flat `key: value` lines. The names below are placeholders: use your own model names.
+# A model name is any run of A-Z a-z 0-9 _ - and must not contain a dot.
+#
+# models:
+#   # The model a link with no assignment runs on: the first non-suspect name in this list.
+#   default: model-a, model-b
+#   # Models never chosen by default. Naming one in link_models below stops that link with exit 4 and
+#   # the model's name, until you remove it from this list.
+#   suspect: model-b
+# link_models:
+#   # One of ideate, draft, iterate, deliver, investigate, tidy, and the model that link runs on.
+#   deliver: model-b
+# model_pins:
+#   # Claude models: the pin is set as ANTHROPIC_DEFAULT_OPUS_MODEL, ANTHROPIC_DEFAULT_SONNET_MODEL and
+#   # ANTHROPIC_DEFAULT_HAIKU_MODEL for that link only. A newer version is never picked up on its own:
+#   # change the pin here to approve it.
+#   model-a: pin-a
+# model_bins:
+#   # Local models: the binary (or alias) this model's links run, in place of $AIDIDIT_CLAUDE_BIN.
+#   model-b: local-alias-a
+# model_env:
+#   # Extra environment for this model's links only, as <model>.<NAME>, passed through as given.
+#   model-b.LOCAL_ENDPOINT_ALIAS: local-alias-a
+
 panel:
   # The practitioner panel answers the questions a human would normally be asked.
   practitioners: ["Kent Beck", "Martin Fowler", "Dave Farley", "Udi Dahan", "Robert C. Martin"]

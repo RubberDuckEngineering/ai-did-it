@@ -1,0 +1,6 @@
+BIN=<project>/fake-child
+ARG=-p
+ARG=Handoff: carry on.
+AIDIDIT_CLAUDE_BIN=<project>/fake-child
+HOME=<project>/dir-a
+LANG=C.UTF-8
