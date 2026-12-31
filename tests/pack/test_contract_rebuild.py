@@ -74,10 +74,10 @@ def test_phase_0f_runs_after_the_resume_check_and_before_the_preflight_is_green(
 def test_assemble_says_what_to_do_with_every_kind_of_line_the_script_prints():
     phase = _phase0f()
 
-    for kind in ("LANE", "HAS-PR", "FINISHED", "KNOWN", "PR-UNKNOWN", "CRASH", "UNPLACED", "NOTE"):
+    for kind in ("LANE", "HAS-PR", "FINISHED", "KNOWN", "PR-UNKNOWN", "CRASH", "UNPLACED", "SKIPPED", "NOTE"):
         assert f"`{kind}" in phase, kind
     assert "never a lane" in phase and "nothing is rebuilt on a guess" in phase
-    assert "Exit 3 (`STOP remote-unreachable`)" in phase
+    assert "Exit 3 (`STOP remote-unreachable`" in phase and "`STOP git-timeout call=<name>`" in phase
 
 
 def test_phase_0f_asks_the_pr_list_with_the_limit_the_script_checks_and_writes_nothing_without_the_ask():
