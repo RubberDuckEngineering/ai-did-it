@@ -338,13 +338,29 @@ def test_the_row_prints_the_same_escaped_text_in_both_shells(shell, flags, proje
 
 
 def windows_line_ends(result: subprocess.CompletedProcess[bytes]) -> subprocess.CompletedProcess[bytes]:
-    """The result as a PowerShell on Windows would print it: every line ended with CRLF."""
+    """The result as a PowerShell on Windows would print it: every line ended with CRLF.
+
+    Normalised to LF first, so a host that already ends its lines with CRLF (pwsh on a Windows runner) is not
+    doubled to CR CR LF."""
     return subprocess.CompletedProcess(
         result.args,
         result.returncode,
-        result.stdout.replace(b"\n", b"\r\n"),
-        result.stderr.replace(b"\n", b"\r\n"),
+        result.stdout.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"),
+        result.stderr.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"),
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "ended"),
+    [(b"a\nb\n", b"a\r\nb\r\n"), (b"a\r\nb\r\n", b"a\r\nb\r\n"), (b"", b"")],
+    ids=["lf-becomes-crlf", "crlf-is-unchanged", "empty-stays-empty"],
+)
+def test_the_crlf_stand_in_is_idempotent_so_a_crlf_host_is_not_doubled(raw, ended):
+    result = subprocess.CompletedProcess(["x"], 3, raw, raw)
+
+    shown = windows_line_ends(result)
+
+    assert (shown.args, shown.returncode, shown.stdout, shown.stderr) == (["x"], 3, ended, ended)
 
 
 PWSH_SHELL, PWSH_FLAGS = next(shell.values for shell in SHELLS if shell.id == "pwsh")
