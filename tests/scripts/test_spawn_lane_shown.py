@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.scripts.test_spawn_lane import BASH, SHELLS, _args
+from tests.scripts.test_spawn_lane import BASH, PWSH, SHELLS, _args, _bash
 from tests.scripts.test_spawn_lane_models import CONFIG_PATH, fake_child, spawn
 
 SPAWN_ONLY = pytest.mark.skipif(BASH is None or sys.platform == "win32", reason="POSIX detached spawn")
@@ -308,17 +308,97 @@ def run_row(
     )
 
 
+def decoded(result: subprocess.CompletedProcess[bytes], shell) -> tuple[str, str]:
+    """The row's stdout and stderr as text, plain ASCII or this fails.
+
+    PowerShell on Windows ends the lines its host writes with CRLF, and the end of a dry-run line is the
+    host's, not the script's, so for the PowerShell variant each CRLF is read as the LF the row spells. Bash
+    is compared as it is. Then no carriage return may be left anywhere in either shell's output: a CR
+    inside a value shows as the escape `\\r`, never raw, so a CR that is not part of a CRLF line end is a
+    failure.
+    """
+    out, err = result.stdout.decode("ascii"), result.stderr.decode("ascii")
+    if shell is not _bash:
+        out, err = out.replace("\r\n", "\n"), err.replace("\r\n", "\n")
+    assert "\r" not in out + err, "a carriage return was printed raw: it must show as the escape"
+    return out, err
+
+
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
 @pytest.mark.parametrize("row", ROWS, ids=[row.id for row in ROWS])
 def test_the_row_prints_the_same_escaped_text_in_both_shells(shell, flags, project, row):
     result = run_row(shell, flags, project, row)
 
-    out, err = result.stdout.decode("ascii"), result.stderr.decode("ascii")  # plain ASCII, or this fails
+    out, err = decoded(result, shell)
     assert result.returncode == row.code, err
     if row.stdout or row.stderr:
         assert (out, err) == (row.stdout, row.stderr)
     else:
         assert out == "" and "invalid" in err
+
+
+def windows_line_ends(result: subprocess.CompletedProcess[bytes]) -> subprocess.CompletedProcess[bytes]:
+    """The result as a PowerShell on Windows would print it: every line ended with CRLF."""
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.replace(b"\n", b"\r\n"),
+        result.stderr.replace(b"\n", b"\r\n"),
+    )
+
+
+PWSH_SHELL, PWSH_FLAGS = next(shell.values for shell in SHELLS if shell.id == "pwsh")
+CRLF_ROW_IDS = ["alias-accented-letter", "env-astral", "prompt-newlines", "alias-invalid-stray-byte"]
+CRLF_ROWS = [row for row in ROWS if row.id in CRLF_ROW_IDS]
+
+
+def test_the_rows_that_stand_in_for_a_crlf_host_exist():
+    assert sorted(row.id for row in CRLF_ROWS) == sorted(CRLF_ROW_IDS)
+    assert any(row.stderr for row in CRLF_ROWS) and any(row.stdout for row in CRLF_ROWS)
+
+
+@pytest.mark.skipif(PWSH is None, reason="pwsh not installed")
+@pytest.mark.parametrize("row", CRLF_ROWS, ids=[row.id for row in CRLF_ROWS])
+def test_a_pwsh_host_that_ends_its_lines_with_crlf_still_matches_the_row(project, row):
+    result = run_row(PWSH_SHELL, PWSH_FLAGS, project, row)
+
+    out, err = decoded(windows_line_ends(result), PWSH_SHELL)
+
+    assert result.returncode == row.code, err
+    assert (out, err) == (row.stdout, row.stderr)
+
+
+@pytest.mark.parametrize(
+    ("raw", "shell", "ok"),
+    [
+        (b"DRY-RUN: a\r\nb\r\n", PWSH_SHELL, "DRY-RUN: a\nb\n"),
+        (b"DRY-RUN: a\nb\n", PWSH_SHELL, "DRY-RUN: a\nb\n"),
+        (b"DRY-RUN: a\nb\n", _bash, "DRY-RUN: a\nb\n"),
+        (b"a\rb\n", PWSH_SHELL, None),
+        (b"a\r\r\n", PWSH_SHELL, None),
+        (b"a\r", PWSH_SHELL, None),
+        (b"a\rb\n", _bash, None),
+        (b"a\r\n", _bash, None),
+    ],
+    ids=[
+        "pwsh-crlf",
+        "pwsh-lf",
+        "bash-lf",
+        "pwsh-lone-cr",
+        "pwsh-cr-before-crlf",
+        "pwsh-trailing-cr",
+        "bash-lone-cr",
+        "bash-crlf",
+    ],
+)
+def test_a_crlf_is_read_as_lf_for_pwsh_only_and_a_raw_cr_is_refused_in_both(raw, shell, ok):
+    result = subprocess.CompletedProcess([], 0, raw, b"")
+
+    if ok is None:
+        with pytest.raises(AssertionError, match="carriage return"):
+            decoded(result, shell)
+    else:
+        assert decoded(result, shell) == (ok, "")
 
 
 # -- the bash escape does not depend on the locale, or on whether a byte's number is signed ------
@@ -375,7 +455,7 @@ def test_the_bash_escape_gives_the_same_text_under_any_locale_and_any_byte_sign(
 
     result = run_row(BASH_SHELL, BASH_FLAGS, project, row, environment)
 
-    out, err = result.stdout.decode("ascii"), result.stderr.decode("ascii")
+    out, err = decoded(result, BASH_SHELL)
     assert result.returncode == row.code, err
     if row.stdout or row.stderr:
         assert (out, err) == (row.stdout, row.stderr)
