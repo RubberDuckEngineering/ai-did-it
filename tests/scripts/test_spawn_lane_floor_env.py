@@ -67,6 +67,30 @@ CREDENTIAL_NAME = re.compile(
 )
 
 
+# Names a platform's own runtime or shell puts into a process's environment, which neither the caller nor the
+# scripts chose. The floor drops them like every other name outside the allowlist, so the dry run lists them,
+# and a runner of that platform sees them in "DRY-RUN-DROPPED". The expected-value rows below leave out ONLY
+# these exact names. The list was read from the CI runs, one name at a time, and is not a pattern: a name that
+# is not here (`__CF_OTHER`, `ProgramFilesX`) still shows, and so does every planted credential. The allowlist
+# in the scripts is not touched by this list.
+PLATFORM_NAMES = (
+    "__CF_USER_TEXT_ENCODING",  # macOS: CoreFoundation sets it in a PowerShell process, 0x<user id>:0x0:0x0
+    "EXEPATH",  # Windows, Git for Windows' bash: its start-up profile sets it
+    "MSYSTEM",  # Windows, Git for Windows' bash: the name of the MSYS subsystem, set by its profile
+    "PLINK_PROTOCOL",  # Windows, Git for Windows' bash: set by its profile
+    "TERM",  # Windows, Git for Windows' bash: set by its profile
+)
+DROPPED_PREFIX = "DRY-RUN-DROPPED: "
+
+
+def dropped_names(stdout: str, platform: tuple[str, ...] = PLATFORM_NAMES) -> list[str]:
+    """The names the dry run says it dropped, in its own order, without the platform names; [] for (none)."""
+    line = next(line for line in stdout.splitlines() if line.startswith(DROPPED_PREFIX))
+    text = line.removeprefix(DROPPED_PREFIX)
+    names = [] if text == "(none)" else text.split(",")
+    return [name for name in names if name not in platform]
+
+
 def child_name(shell) -> str:
     return "bash" if shell is _bash else "pwsh"
 
@@ -280,9 +304,15 @@ def test_the_dry_run_lists_the_dropped_names_sorted_and_no_value(shell, flags, p
     result = _dry(shell, flags, project, child, parent(project, child[0]))
 
     lines = result.stdout.splitlines()
-    assert (
-        "DRY-RUN-DROPPED: AIDIDITX,GH_TOKEN,GITHUB_TOKEN,LCX_THING,MY_THING,SSH_AUTH_SOCK,X_API_KEY" in lines
-    )
+    assert dropped_names(result.stdout) == [
+        "AIDIDITX",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "LCX_THING",
+        "MY_THING",
+        "SSH_AUTH_SOCK",
+        "X_API_KEY",
+    ]
     assert lines[-1].startswith("DRY-RUN-EXECUTOR: floor")
     assert lines.index(next(line for line in lines if line.startswith("DRY-RUN-DROPPED"))) == len(lines) - 2
     assert MARKER not in result.stdout + result.stderr
@@ -295,7 +325,7 @@ def test_the_dry_run_says_none_when_nothing_is_dropped(shell, flags, project, ch
 
     result = _dry(shell, flags, project, child, environment)
 
-    assert "DRY-RUN-DROPPED: (none)" in result.stdout.splitlines()
+    assert dropped_names(result.stdout) == []
 
 
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
@@ -311,7 +341,7 @@ def test_the_shells_own_bookkeeping_names_are_dropped_but_never_listed(shell, fl
 
     result = _dry(shell, flags, project, child, environment)
 
-    assert "DRY-RUN-DROPPED: (none)" in result.stdout.splitlines()
+    assert dropped_names(result.stdout) == []
     assert MARKER not in result.stdout + result.stderr
 
 
@@ -322,6 +352,95 @@ def test_a_link_that_is_not_a_floor_station_has_no_dropped_line(shell, flags, pr
     result = _dry(shell, flags, project, child, parent(project, child[0]), link="ideate")
 
     assert "DRY-RUN-DROPPED" not in result.stdout
+
+
+# -- a platform's own names: left out of the expected value by name, and nothing else ---------------
+#
+# The rows start the scripts with names a macOS or a Windows process carries injected into the
+# environment, so they run the same on any OS and do not depend on what a runner adds by itself.
+
+PLANTED = ["AIDIDITX", "GH_TOKEN", "GITHUB_TOKEN", "LCX_THING", "MY_THING", "SSH_AUTH_SOCK", "X_API_KEY"]
+# What the rows inject, spelled out here and not read from PLATFORM_NAMES, so that emptying, widening or
+# adding to that list changes what the rows see: the macOS name and the Git for Windows bash names.
+INJECTED = ["__CF_USER_TEXT_ENCODING", "EXEPATH", "MSYSTEM", "PLINK_PROTOCOL", "TERM"]
+# Names a Windows process carries that are NOT on the fixed list: they must keep showing as dropped.
+WINDOWS_LIKE = [
+    "ProgramFiles",
+    "PROGRAMFILES",
+    "APPDATA",
+    "appdata",
+    "COMPUTERNAME",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+]
+NOT_ON_THE_LIST = ["__CF_OTHER", "ProgramFilesX", *WINDOWS_LIKE]
+
+
+def _names(extra: list[str]) -> dict[str, str]:
+    return dict.fromkeys(extra, MARKER)
+
+
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_the_platform_names_are_listed_by_the_dry_run_and_left_out_by_name_only(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = parent(project, child[0], **_names(INJECTED))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout, platform=()) == sorted([*PLANTED, *INJECTED])
+    assert dropped_names(result.stdout) == PLANTED
+    assert MARKER not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_a_name_that_is_not_on_the_fixed_list_still_shows_as_dropped(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = parent(project, child[0], **_names([*INJECTED, *NOT_ON_THE_LIST]))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *NOT_ON_THE_LIST])
+
+
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_both_shells_list_the_dropped_names_in_the_same_byte_order(shell, flags, project, child):
+    write_config(project, FLOOR)
+    mixed = ["Zed", "alpha", "_B", "a_b", "path2", "ProgramFilesX", "__CF_OTHER", "B2", "b1"]
+    environment = parent(project, child[0], **_names(mixed))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    # Upper case before `_` before lower case, as a byte sort gives; PowerShell sorts ordinally too.
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *mixed])
+    assert sorted(mixed) == ["B2", "ProgramFilesX", "Zed", "_B", "__CF_OTHER", "a_b", "alpha", "b1", "path2"]
+
+
+@SPAWN_ONLY
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_no_platform_name_reaches_a_floor_child_and_the_allowlist_is_as_it_was(shell, flags, project, child):
+    write_config(project, FLOOR)
+    injected = _names([*INJECTED, *NOT_ON_THE_LIST])
+
+    seen = floor_child_env(shell, flags, project, child, parent(project, child[0], **injected))
+
+    assert names_of(seen) == EXPECTED_NAMES
+
+
+def test_only_the_exact_platform_names_are_taken_out_of_a_dropped_line():
+    kept = ["TERM_X", "term", "Term", "__CF_USER_TEXT_ENCODINGX", "EXEPATH2", "GH_TOKEN", "MSYSTEM_X"]
+    line = DROPPED_PREFIX + ",".join(sorted([*kept, *INJECTED]))
+
+    assert dropped_names(line) == sorted(kept)
+    assert dropped_names(DROPPED_PREFIX + "(none)") == []
+    assert dropped_names(DROPPED_PREFIX + ",".join(INJECTED)) == []
+
+
+def test_the_fixed_list_holds_no_credential_name_and_no_allowed_name():
+    assert len(set(PLATFORM_NAMES)) == len(PLATFORM_NAMES)
+    for name in PLATFORM_NAMES:
+        assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+        assert not CREDENTIAL_NAME.search(name), name
+        assert name not in ALLOWED and not name.startswith(tuple(PREFIXES)), name
 
 
 # -- links that are not floor stations inherit, as before ------------------------------------------
