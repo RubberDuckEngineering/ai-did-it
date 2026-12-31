@@ -69,9 +69,12 @@ FIELD_LIMIT = 100
 LABEL_LIMIT = 40
 TEXT_LIMIT = 500
 CUT_MARK = "...[cut]"
-# The escape below is a copy of peek-lane.py's, with U+180F added (as in validate-handoff.py): merge the
-# copies into one shared helper once the branches land (a follow-up ticket). It lives here, beside
-# `safe_field`, for the three scripts of this branch.
+# The ONE escape for text a worker, a remote or the file system chose and a pack script prints
+# (`neutralise`, below). It lives here, beside `safe_field`, and every other script loads it from this file
+# (`peek-lane.py`, `validate-handoff.py`, `set-aside.py`, `resume-scan.py`, `rebuild-lanes.py`): change the
+# rule here and nowhere else. `tests/pack/test_shared_escape.py` holds the one table of characters that
+# every one of those scripts must escape the same way, and `tests/pack/test_shared_escape_guard.py` fails
+# when a script keeps a copy of its own or is not classified.
 # Escaped by Unicode category: control, format, unassigned, private use, surrogate, line and paragraph
 # separator. Every space but the plain one (category Zs) is escaped too. The tables are those of the Python
 # that runs this script: a character assigned in a newer Unicode than that is unassigned (Cn) here, and

@@ -21,7 +21,8 @@ character U+FFFD and the angle-bracket look-alikes U+2039, U+203A, U+2329, U+232
 U+3009, U+FE64, U+FE65, U+FF1C and U+FF1E are escaped too (a short list, not every bracket Unicode has).
 Visible letters, marks, digits, punctuation and symbols pass through. The category tables are those of
 the Python running this script: a character assigned in a newer Unicode is unassigned (Cn) to it and is
-escaped. A line over 500 characters is cut there, before escaping, and ends `...[cut]`.
+escaped. A line over 500 characters is cut there, before escaping, and ends `...[cut]`. The escape is the
+one in `push-branch.py`, shared by every pack script that prints text a worker chose.
 
 Only the last 1 MiB of the file is read. When that window starts inside the file its first, possibly
 partial, line is dropped; a window with no line ending is kept as one line. A line ending `\\r\\n` loses
@@ -39,10 +40,10 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import stat
 import sys
-import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from typing import NoReturn, TextIO
@@ -53,8 +54,6 @@ USAGE = 2
 MAX_LINES = 200
 DEFAULT_LINES = "20"
 TAIL_BYTES = 1024 * 1024
-LINE_CHARS = 500
-CUT_MARK = "...[cut]"
 OPEN_TAG = "<untrusted-worker-output>"
 CLOSE_TAG = "</untrusted-worker-output>"
 HEADER = (
@@ -62,74 +61,20 @@ HEADER = (
 )
 BAD_N = "peek: -n must be a whole number from 1 to 200\n"
 COUNT = re.compile(r"[0-9]{1,6}")
-# Escaped by Unicode category: control, format, unassigned, private use, surrogate, line and paragraph
-# separator. Every space but the plain one (category Zs) is escaped too. The tables are those of the Python
-# that runs this script: a character assigned in a newer Unicode than that is unassigned (Cn) here, and
-# escaped, which is the safe way to be wrong.
-ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
-# Escaped whatever their category: the replacement character, the angle-bracket look-alikes, and the
-# characters Unicode files under letters and marks that draw nothing (variation selectors, the grapheme
-# joiner, Hangul and Braille blanks, Khmer inherent vowels, Mongolian free variation selectors).
-ESCAPED_CODES = frozenset(
-    {
-        0xFFFD,
-        0x2039,
-        0x203A,
-        0x2329,
-        0x232A,
-        0x27E8,
-        0x27E9,
-        0x3008,
-        0x3009,
-        0xFE64,
-        0xFE65,
-        0xFF1C,
-        0xFF1E,
-        0x034F,
-        0x115F,
-        0x1160,
-        0x17B4,
-        0x17B5,
-        0x2800,
-        0x3164,
-        0xFFA0,
-        *range(0x180B, 0x180E),
-        *range(0xFE00, 0xFE10),
-        *range(0xE0100, 0xE01F0),
-    }
-)
 
 
-def _escaped(character: str) -> bool:
-    """Whether the character is shown as an escape: not a tab, not the plain space, and not visible text."""
-    if character in "\t ":
-        return False
-    category = unicodedata.category(character)
-    return (
-        character in "<>"
-        or ord(character) in ESCAPED_CODES
-        or category in ESCAPED_CATEGORIES
-        or category == "Zs"
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(
+        f"aididit.pack.scripts.{name.replace('-', '_')}", Path(__file__).with_name(f"{name}.py")
     )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def _escape(character: str) -> str:
-    code = ord(character)
-    if character == "\\":
-        return "\\\\"
-    if character == "\r":
-        return "\\r"
-    if not _escaped(character):
-        return character
-    if code < 0x100:
-        return f"\\x{code:02x}"
-    return f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
-
-
-def neutralise(line: str) -> str:
-    """The line made safe to show: cut, then every character that could form a tag or hide text escaped."""
-    escaped = "".join(_escape(character) for character in line[:LINE_CHARS])
-    return escaped + CUT_MARK if len(line) > LINE_CHARS else escaped
+# The one escape for text a worker chose (push-branch.py): the log is shown through it, a line over 500
+# characters is cut by it, and its rule is the same one `validate-handoff.py` and the lane scripts use.
+neutralise = _load("push-branch").neutralise
 
 
 def read_tail(path: Path) -> bytes:
