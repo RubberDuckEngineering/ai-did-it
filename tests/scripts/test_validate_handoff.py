@@ -515,7 +515,12 @@ def test_a_handoff_of_another_version_is_logged_against_the_contract_it_was_chec
 
 def _run(*argv: str, cwd: Path) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *argv], cwd=cwd, capture_output=True, text=True, check=False
+        [sys.executable, str(SCRIPT), *argv],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
 
 

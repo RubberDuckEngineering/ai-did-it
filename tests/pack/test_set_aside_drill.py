@@ -51,13 +51,17 @@ ENV = {
 
 
 def git(cwd, *args):
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=ENV, check=False)
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=ENV, check=False
+    )
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
 
 
 def program(*argv):
-    return subprocess.run([sys.executable, *argv], capture_output=True, text=True, env=ENV, check=False)
+    return subprocess.run(
+        [sys.executable, *argv], capture_output=True, text=True, encoding="utf-8", env=ENV, check=False
+    )
 
 
 class Drill:
@@ -131,6 +135,7 @@ class Drill:
             cwd=self.work,
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
         )
         assert child.stdout.readline().strip() == "written"
         child.kill()

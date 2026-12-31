@@ -390,6 +390,7 @@ def test_a_real_process_returns_the_documented_exit_code(page_file, quote, contr
         [sys.executable, str(SCRIPT), "--source", str(page_file), "--control", control, "--quote", quote],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
     )
 

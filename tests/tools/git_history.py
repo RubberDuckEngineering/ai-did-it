@@ -12,7 +12,7 @@ UTC_NOON = "2026-11-10T12:00:00+0000"
 
 def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return subprocess.run(
-        ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True
+        ["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout.strip()
 
 

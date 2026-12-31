@@ -87,6 +87,7 @@ def run(
         cwd=project,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=environment,
         timeout=60,
         check=False,

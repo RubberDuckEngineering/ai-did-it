@@ -79,7 +79,9 @@ def hidden(text):
 
 
 def git(cwd, *args):
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GIT_ENV, check=False)
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=GIT_ENV, check=False
+    )
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
 

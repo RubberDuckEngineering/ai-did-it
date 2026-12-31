@@ -76,7 +76,9 @@ def push():
 
 
 def git(cwd, *args, check=True):
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GIT_ENV, check=False)
+    run = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=GIT_ENV, check=False
+    )
     assert not check or run.returncode == 0, run.stderr
     return run.stdout.strip()
 
@@ -608,6 +610,7 @@ def test_the_script_runs_as_a_program(story):
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 

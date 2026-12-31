@@ -595,7 +595,11 @@ def test_the_boot_marker_flag_prints_it_or_says_it_could_not(scan, monkeypatch, 
 def test_the_script_runs_as_a_program_and_its_exit_code_is_the_check(tmp_path):
     lanes = tmp_path / "lanes"
     boot = subprocess.run(
-        [sys.executable, str(PACK_DIR / SCAN), "--boot-id"], capture_output=True, text=True, check=False
+        [sys.executable, str(PACK_DIR / SCAN), "--boot-id"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
     assert boot.returncode == 0 and boot.stdout.strip()
     _lane(lanes, "l1-a", f"SPAWNED lane=l1-a link=draft pid={DEAD} boot={boot.stdout.strip()}")
@@ -604,6 +608,7 @@ def test_the_script_runs_as_a_program_and_its_exit_code_is_the_check(tmp_path):
         [sys.executable, str(PACK_DIR / SCAN), "--lanes-dir", str(lanes)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 
