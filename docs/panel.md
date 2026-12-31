@@ -131,8 +131,27 @@ said. A try above the limit, an `--attempt` that is not 1 to 99, a lane or path 
 or an event that cannot be written exits `2`, so a confused caller never writes a second event. The log
 line then ends `attempt=<n> max=<m>`. Without `--attempt` nothing changes.
 
-This is the first slice. Still to build: other contracts, other kinds of evidence, wiring the check into
-the panel steps, and scoring each contract's failure rate from the log.
+**Scoring the log.** `score-handoffs.py --log <file>` (repeatable) reads those log lines and prints, for each
+contract and version, how often its check failed, then one footer line:
+
+```text
+contract=panel-verdict version=1 checks=12 failed=3 rate=25.0%
+summary: pairs=1 checks=12 failed=3 malformed=0 unreadable=0 overflow=0
+```
+
+The rate is **per check, retries included**, not a share of handoffs: a handoff sent back twice and then
+accepted is three checks, two of them failed, so a contract that is retried a lot reads as failing a lot even
+when every handoff passes in the end. The log line holds no lane and no handoff, so handoffs cannot be
+counted, and a handoff that kept failing is told to a human by the needs-you event, not here. Only lines
+that are exactly what the validator writes are counted; any other line that holds the word `HANDOFFCHECK` is
+counted as `malformed` and never shown, and the rest of a shared ledger is ignored. `checks` and `failed` in
+the footer are the sums of the lines shown; `overflow` counts valid check lines left out because the list
+stops at 500 contract and version pairs. A run that exits `2` (a usage error or a crash) writes no line, so it
+is in no rate, and the log is not authenticated: anyone who can write to the file can add or remove lines.
+The exit code is `0` whenever the score is printed, however high the rate, and `2` when it could not run.
+
+This is the first slice. Still to build: other contracts, other kinds of evidence, and wiring the check into
+the panel steps.
 
 ## 🔁 When Nobody Can Cite: the Grounding Retry Loop
 
