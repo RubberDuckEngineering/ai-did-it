@@ -21,6 +21,10 @@ What the default mode does, in order. Everything before step 6 moves nothing; an
      tree with no crash on record is the old stop (`no-crash`). A link cut off twice (`cut-off-twice`) or
      still running (`link-running`) is also left alone. Each of these stops lists the changed paths, one
      `  <path> (<git status code>)` line each and the old name of a rename: names and codes, never contents.
+     A name a worker, a remote or git chose is shown escaped (every character that hides, forges a line or
+     passes for a tag prints as `\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`), here and wherever this script prints a
+     path or a branch; git is still given the real name. A ledger line's `key=value` fields are read only
+     from its start, up to the first word that is not one.
   3. Checks nothing is half-done in git: a merge, rebase, cherry-pick, revert or bisect in progress
      (`operation-in-progress`), a stale `index.lock` (`index-lock`), a detached HEAD (`detached-head`),
      no known lane branch (`no-branch`), or a different branch from the handoff's (`branch-mismatch`).
@@ -69,7 +73,8 @@ from typing import NamedTuple
 LANE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 BRANCH_LINE = re.compile(r"^[ \t]*[-*]?[ \t]*worktree:.*?\bbranch:[ \t]*(\S+)", re.MULTILINE)
 LEDGER_ENTRY = re.compile(r"^- \S+ (?P<kind>SETASIDE|PUSHED) (?P<rest>.*)$")
-FIELD = re.compile(r"(\w+)=(\S+)")
+# One `key=value` field of a ledger entry (the contract: fields hold no spaces, free text may follow them).
+FIELD = re.compile(r"([A-Za-z0-9_]+)=([^ ]+)")
 RUNTIME_DIR = ".specify/aididit/lanes/"
 DEFAULT_BOARD = ".specify/aididit/board.md"
 CONFIG_FILE = ".specify/extensions/aididit/aididit-config.yml"
@@ -99,6 +104,19 @@ _push_branch = _load("push-branch")
 safe_field = _push_branch.safe_field  # one function for every script that writes a ledger line
 split_lines = _push_branch.split_lines  # a ledger line ends at a line feed (or CRLF) and nowhere else
 read_exact = _push_branch.read_exact
+neutralise = _push_branch.neutralise  # what is PRINTED of a name someone else chose; git gets the real name
+
+
+def entry_fields(rest: str) -> dict[str, str]:
+    """The `key=value` fields at the start of a ledger entry's text after its kind. They end at the first
+    word that is not one: what follows is free text, and a `branch=...` in it is not a field."""
+    fields: dict[str, str] = {}
+    for word in rest.split(" "):
+        found = FIELD.fullmatch(word)
+        if found is None:
+            break
+        fields[found.group(1)] = found.group(2)
+    return fields
 
 
 PLACEHOLDER = re.compile(r"^[<{]|^none$", re.IGNORECASE)
@@ -196,20 +214,29 @@ class Stop(Exception):
         self.reason, self.details = reason, list(details)
 
 
+def _text(value) -> str:
+    """Git's output as text: bytes are decoded as UTF-8 with an invalid byte kept as a lone surrogate (so a
+    name that is not UTF-8 survives a round trip to git), and no line ending is translated."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="surrogateescape")
+    return value or ""
+
+
 def _git(run, repo: Path, *args: str, timeout: float = GIT_TIMEOUT, input: str | None = None):
+    """Run git. The output is read as bytes: a text-mode read would turn a lone CR in a file name into a line
+    feed, and the standard input is encoded the same way, so a name reaches git as the bytes it has."""
     try:
-        return run(
+        done = run(
             ["git", *args],
             cwd=repo,
             capture_output=True,
-            encoding="utf-8",
-            errors="surrogateescape",
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"},
             timeout=timeout,
-            input=input,
+            input=None if input is None else input.encode("utf-8", errors="surrogateescape"),
         )
     except subprocess.TimeoutExpired:
         raise Stop("git-timeout", [f"  git {args[0]} did not answer in {timeout:g} s"]) from None
+    return subprocess.CompletedProcess(done.args, done.returncode, _text(done.stdout), _text(done.stderr))
 
 
 def read_changes(run, repo: Path) -> list[Change]:
@@ -253,9 +280,9 @@ def _describe(changes: list[Change]) -> list[str]:
     lines = []
     for change in changes:
         code = change.status.strip() or change.status
-        lines.append(f"  {change.path} ({code})")
+        lines.append(f"  {neutralise(change.path)} ({code})")
         if change.orig is not None:
-            lines.append(f"  {change.orig} ({code}, the old name)")
+            lines.append(f"  {neutralise(change.orig)} ({code}, the old name)")
     return lines
 
 
@@ -352,7 +379,8 @@ def _check_git_state(run, repo: Path, expected: str | None) -> str:
         raise Stop("no-branch")
     if current.stdout.strip() != expected or expected.startswith(("-", "+")) or ":" in expected:
         raise Stop(
-            "branch-mismatch", [f"  HEAD is {current.stdout.strip()}, the lane's branch is {expected}"]
+            "branch-mismatch",
+            [f"  HEAD is {neutralise(current.stdout.strip())}, the lane's branch is {neutralise(expected)}"],
         )
     return expected
 
@@ -411,7 +439,7 @@ def _pending(ledger: Path) -> list[dict[str, str]]:
         match = LEDGER_ENTRY.match(line)
         if not match:
             continue
-        fields = dict(FIELD.findall(match.group("rest")))
+        fields = entry_fields(match.group("rest"))
         branch = fields.get("branch", "")
         if match.group("kind") == "SETASIDE":
             sets[branch] = {"branch": branch, "sha": fields.get("sha", ""), "base": fields.get("base", "")}
@@ -427,7 +455,7 @@ def _all_set_aside(ledger: Path) -> list[tuple[dict[str, str], bool]]:
     for line in split_lines(text):
         match = LEDGER_ENTRY.match(line)
         if match and match.group("kind") == "SETASIDE":
-            fields = dict(FIELD.findall(match.group("rest")))
+            fields = entry_fields(match.group("rest"))
             seen[fields.get("branch", "")] = {
                 "branch": fields.get("branch", ""),
                 "sha": fields.get("sha", ""),
@@ -492,15 +520,15 @@ def _set_aside(args, run, now: datetime) -> int:
         lane_branch = _check_git_state(run, repo, _expected_branch(args, args.handoff))
         unmerged = [c.path for c in changes if "U" in c.status or c.status in ("AA", "DD")]
         if unmerged:
-            raise Stop("unmerged-paths", [f"  {path}" for path in unmerged])
+            raise Stop("unmerged-paths", [f"  {neutralise(path)}" for path in unmerged])
         areas = _areas(args.handoff, args.kickoff)
         outside = classify(run, repo, changes, areas)
         if outside:
             reason = "no-areas" if not areas else "outside-areas"
-            raise Stop(reason, [f"  {path} ({why})" for path, why in outside])
+            raise Stop(reason, [f"  {neutralise(path)} ({why})" for path, why in outside])
         crash = f"crash/{args.lane}/{now.astimezone(UTC).strftime('%Y%m%dT%H%M%SZ')}"
         if _branch_exists(run, repo, args.remote, crash):
-            raise Stop("branch-exists", [f"  {crash}"])
+            raise Stop("branch-exists", [f"  {neutralise(crash)}"])
         base = _git(run, repo, "rev-parse", "HEAD").stdout.strip()
         files = _paths(changes)
         sha = _move(run, repo, args.lane, link, lane_branch, crash, files, _staged_away(changes))
@@ -510,12 +538,12 @@ def _set_aside(args, run, now: datetime) -> int:
     _append(ledger, now, "SETASIDE", {**fields, "from": lane_branch})
     try:
         if _git(run, repo, "switch", lane_branch).returncode != 0:
-            raise Stop("switch-failed", [f"  the leftovers are committed on {crash} ({sha})"])
+            raise Stop("switch-failed", [f"  the leftovers are committed on {neutralise(crash)} ({sha})"])
     except Stop as stop:
         return _stop(ledger, now, link, stop)
     entry = {"branch": crash, "sha": sha, "base": base}
     pushed = _push(run, args, repo, entry, ledger)
-    print(f"SETASIDE branch={crash} sha={sha} base={base} files={len(files)} pushed={pushed}")
+    print(f"SETASIDE branch={neutralise(crash)} sha={sha} base={base} files={len(files)} pushed={pushed}")
     return 4 if pushed == "no" else 0
 
 
@@ -525,10 +553,10 @@ def _push_pending(args, run) -> int:
             _git(run, args.repo, "show-ref", "--verify", "-q", f"refs/heads/{entry['branch']}").returncode
             != 0
         ):
-            print(f"MISSING {entry['branch']}")
+            print(f"MISSING {neutralise(entry['branch'])}")
             return 3
         outcome = _push(run, args, args.repo, entry, args.ledger)
-        print({"yes": "PUSHED", "pending": "PENDING", "no": "BLOCKED"}[outcome], entry["branch"])
+        print({"yes": "PUSHED", "pending": "PENDING", "no": "BLOCKED"}[outcome], neutralise(entry["branch"]))
         if outcome == "no":
             return 4
     return 0
@@ -537,7 +565,7 @@ def _push_pending(args, run) -> int:
 def _report(args) -> int:
     for entry, pushed in _all_set_aside(args.ledger):
         tail = " pushed=yes" if pushed else " pushed=no local only, not yet saved off the box"
-        print(f"CRASHBRANCH {entry['branch']} sha={entry['sha']}{tail}")
+        print(f"CRASHBRANCH {neutralise(entry['branch'])} sha={neutralise(entry['sha'])}{tail}")
     return 0
 
 
