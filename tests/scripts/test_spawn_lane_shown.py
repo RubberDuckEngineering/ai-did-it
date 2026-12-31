@@ -290,7 +290,9 @@ ROWS += [
 ]
 
 
-def run_row(shell, flags, project: Path, row: Row) -> subprocess.CompletedProcess[bytes]:
+def run_row(
+    shell, flags, project: Path, row: Row, environment: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
     if row.config is not None:
         target = project / CONFIG_PATH
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -299,7 +301,8 @@ def run_row(shell, flags, project: Path, row: Row) -> subprocess.CompletedProces
     argv = [*_args(flags, "lane-a", row.link, "prompt.md")]
     if row.mode is not None:
         argv += [flags["mode"], row.mode]
-    environment = {"PATH": os.environ["PATH"], "HOME": str(project / "dir-a"), "LANG": "C.UTF-8"}
+    if environment is None:
+        environment = {"PATH": os.environ["PATH"], "HOME": str(project / "dir-a"), "LANG": "C.UTF-8"}
     return subprocess.run(
         shell(*argv, flags["dry"]), cwd=project, capture_output=True, env=environment, timeout=60, check=False
     )
@@ -316,6 +319,72 @@ def test_the_row_prints_the_same_escaped_text_in_both_shells(shell, flags, proje
         assert (out, err) == (row.stdout, row.stderr)
     else:
         assert out == "" and "invalid" in err
+
+
+# -- the bash escape does not depend on the locale, or on whether a byte's number is signed ------
+#
+# On macOS (bash 3.2) and in Git for Windows' bash under a non-UTF-8 locale, `printf '%d' "'X"`
+# gives a byte above 127 as a signed char (a negative number, sign-extended to 64 bits). The
+# escape walks the bytes in the C locale, masks each to 0..255 and decodes UTF-8 itself. These
+# rows run the bash script (PowerShell never meets a locale) with no UTF-8 locale at all and with
+# a start-up file that makes `printf` give such a byte as a signed number, as that bash does:
+# every row that holds a character above 127 must come out as the same text as under UTF-8.
+
+SIGNED_BYTES = """\
+printf() {
+    if [ "$1" = -v ] && [ "$3" = %d ] && [ "${4:0:1}" = "'" ]; then
+        builtin printf -v "$2" %d "$4" || return
+        if [ "${!2}" -gt 127 ] && [ "${!2}" -lt 256 ]; then builtin printf -v "$2" %d $((${!2} - 256)); fi
+        return 0
+    fi
+    builtin printf "$@"
+}
+"""
+LOCALES = {
+    "c-locale": {"LC_ALL": "C"},
+    "no-locale-at-all": {},
+    "signed-bytes": {"LANG": "C.UTF-8"},
+    "signed-bytes-and-c-locale": {"LC_ALL": "C"},
+}
+POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="the signed-byte start-up file is for a POSIX bash"
+)
+
+
+def has_non_ascii(row: Row) -> bool:
+    parts = (row.config or b"", row.prompt, (row.mode or "").encode(), row.link.encode())
+    return any(byte > 127 for part in parts for byte in part)
+
+
+NON_ASCII_ROWS = [row for row in ROWS if has_non_ascii(row)]
+BASH_SHELL, BASH_FLAGS = next(shell.values for shell in SHELLS if shell.id == "bash")
+
+
+@pytest.mark.skipif(BASH is None, reason="bash not installed")
+@pytest.mark.parametrize(
+    "kind",
+    [pytest.param(kind, marks=POSIX_ONLY if "signed" in kind else ()) for kind in LOCALES],
+)
+@pytest.mark.parametrize("row", NON_ASCII_ROWS, ids=[row.id for row in NON_ASCII_ROWS])
+def test_the_bash_escape_gives_the_same_text_under_any_locale_and_any_byte_sign(project, row, kind):
+    environment = {"PATH": os.environ["PATH"], "HOME": str(project / "dir-a"), **LOCALES[kind]}
+    if "signed" in kind:
+        shim = project / "signed-bytes.sh"
+        shim.write_text(SIGNED_BYTES, encoding="utf-8")
+        environment["BASH_ENV"] = shim.as_posix()
+
+    result = run_row(BASH_SHELL, BASH_FLAGS, project, row, environment)
+
+    out, err = result.stdout.decode("ascii"), result.stderr.decode("ascii")
+    assert result.returncode == row.code, err
+    if row.stdout or row.stderr:
+        assert (out, err) == (row.stdout, row.stderr)
+
+
+def test_there_are_rows_with_two_three_and_four_byte_characters_and_invalid_bytes():
+    ids = {row.id for row in NON_ASCII_ROWS}
+
+    assert {"alias-accented-letter", "env-zero-width-space", "env-astral", "alias-invalid-stray-byte"} <= ids
 
 
 # -- only the display is escaped: the child gets the real text -----------------------------------------------

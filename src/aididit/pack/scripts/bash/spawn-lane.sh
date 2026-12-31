@@ -109,7 +109,10 @@ fail_config() {
 # scripts', which let a visible accented letter through: a diagnostic can afford it, and ASCII needs no locale).
 # The bytes are decoded as UTF-8 here, by hand, the way .NET does: a byte sequence that is not valid UTF-8
 # shows as the escape of U+FFFD, once for each maximal invalid part (a stray byte, a cut-off sequence, an overlong form, a
-# surrogate, a value past U+10FFFF).
+# surrogate, a value past U+10FFFF). It does not depend on the locale or on the bash version: the function walks the
+# text in the C locale (`${text:i:1}` is one byte), and each byte's number is masked to 0..255, because a bash whose
+# printf reads the character as a signed char (macOS 3.2, Git for Windows' bash under a non-UTF-8 locale) gives a byte
+# above 127 as a negative number.
 shown() {
     local LC_ALL=C
     local text="$1" out="" i=0 n b code need low high ch k
@@ -121,6 +124,7 @@ shown() {
     while [ "$i" -lt "$n" ]; do
         ch="${text:i:1}"
         printf -v b '%d' "'$ch"
+        b=$((b & 255)) # a byte above 127 comes out negative from a signed-char printf (macOS bash 3.2)
         i=$((i + 1))
         code=$b
         if [ "$b" -ge 128 ]; then
@@ -142,6 +146,7 @@ shown() {
                 for ((k = 0; k < need; k++)); do
                     if [ "$i" -ge "$n" ]; then code=65533; break; fi
                     printf -v b '%d' "'${text:i:1}"
+                    b=$((b & 255))
                     if [ "$b" -lt "$low" ] || [ "$b" -gt "$high" ]; then code=65533; break; fi
                     low=128 high=191
                     code=$((code << 6 | (b & 63)))
