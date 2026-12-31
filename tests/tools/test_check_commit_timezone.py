@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import tools.check_commit_timezone as tool
 from tests.tools.git_history import CLEAN, commit, git
 from tools.check_commit_timezone import PROJECT_EMAIL, find_local_times, main, read_dates
 
@@ -103,3 +104,63 @@ def test_only_commits_in_the_range_are_read(repo):
 
     assert [d.sha for d in dates] == [head]
     assert find_local_times(dates) == []
+
+
+# -- the log is split on the line feed only, and a record that does not parse is refused ------------------
+#
+# `str.splitlines` also ends a line at U+2028 and a few more characters that an email may hold, so one commit
+# became two records of the wrong length and the check crashed with a traceback (a value shifted into the sha
+# slot could also have been printed). The log is split on the line feed; a record that does not hold the
+# expected fields (an email holding the field separator) is refused with a fixed message that names its
+# number and nothing of the commit.
+
+LINE_SEPARATOR = chr(0x2028)
+FIELD_SEPARATOR = "\x1f"
+
+
+def test_an_email_holding_a_line_separator_is_one_record_and_is_still_checked(repo):
+    commit(repo, "feat: odd", author=("A", "a" + LINE_SEPARATOR + "b@example.com"), committer=CLEAN)
+
+    (dated,) = read_dates(repo, "HEAD")
+
+    assert dated.author_email == "a" + LINE_SEPARATOR + "b@example.com"
+    assert find_local_times([dated]) == []
+
+
+def test_main_reads_a_history_with_line_separators_in_emails(repo, capsys):
+    commit(repo, "feat: odd", author=("A", "a" + LINE_SEPARATOR + "b@example.com"), committer=CLEAN)
+
+    assert main(["--repo", str(repo), "--range", "HEAD"]) == 0
+    assert "checked 1 commit: 0 local time zone(s)" in capsys.readouterr().out
+
+
+def test_a_record_with_the_wrong_number_of_fields_is_refused_with_its_number():
+    good = FIELD_SEPARATOR.join(["a" * 40, "a@example.com", "1 +0000", "c@example.com", "1 +0000"])
+
+    with pytest.raises(tool.UnreadableLog) as fewer:
+        tool.parse_dates(good + "\n" + "b" * 40 + FIELD_SEPARATOR + "a@example.com\n")
+    with pytest.raises(tool.UnreadableLog) as more:
+        tool.parse_dates(good + FIELD_SEPARATOR + "extra\n")
+
+    assert (fewer.value.number, more.value.number) == (2, 1)
+
+
+def test_ordinary_records_parse_exactly_as_before():
+    log = FIELD_SEPARATOR.join(["a" * 40, "a@example.com", "1 +0000", "c@example.com", "2 +0000"]) + "\n"
+
+    assert tool.parse_dates(log) == [
+        tool.Dated("a" * 40, "a@example.com", "1 +0000", "c@example.com", "2 +0000")
+    ]
+    assert tool.parse_dates("") == []
+
+
+def test_main_refuses_an_unreadable_log_with_a_fixed_message_and_the_failing_exit(repo, capsys):
+    commit(repo, "feat: odd", author=("A", "a" + FIELD_SEPARATOR + "b@example.com"))
+    commit(repo, "feat: clean", author=PROJECT, committer=PROJECT)
+
+    code = main(["--repo", str(repo), "--range", "HEAD"])
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert printed.out == ""
+    assert printed.err == "unreadable commit log: record 2 does not hold the expected fields\n"

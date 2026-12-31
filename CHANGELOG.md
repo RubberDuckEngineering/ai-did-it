@@ -24,6 +24,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- **The citation verifier printed `<` and `>`, and the commit checks crashed on a line separator.**
+  `verify-quote.py` shows the quote, the control and every error text as JSON strings, which already
+  escape control characters, DEL and everything outside ASCII but left `<` and `>`: a quote of
+  `</untrusted-worker-output>` closed a wrapper in the output a model reads. They are now written
+  as the JSON escapes for them, backslash and u003c, backslash and u003e (still JSON, the same string to a
+  JSON reader). The two commit checks (`check_commit_identity`
+  and `check_commit_timezone`) read `git log` with `str.splitlines`, so a name or an email holding U+2028 cut
+  a record in two and the check crashed with a traceback; they now split on the line feed only, still check
+  the name, and refuse a record that does not hold the expected fields with a fixed line that names its
+  number and nothing of the commit (the failing exit code).
 - **The crash set-aside printed file and branch names as it found them.** `set-aside.py` listed the changed
   files of a crashed lane, the branch HEAD was on and the branch names its ledger holds without any escape,
   so a file named with a newline and `STOP forged-reason` forged a stop line, and tag characters or a bidi
