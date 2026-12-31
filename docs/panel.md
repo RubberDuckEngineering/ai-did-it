@@ -84,6 +84,45 @@ match" and marked every quote missing. A failed control, or any exit other than 
 check measured nothing, and no vote is discarded on its word. The exact call is in section 3 of the
 pack's `practitioner-panel.md`.
 
+## 🧾 Checking a Handoff: a Contract and an Evidence Check
+
+A panel member's return can also be written as a handoff that a script checks, with
+`scripts/validate-handoff.py --contract panel-verdict <handoff.json>`. The contract is versioned and
+lives in the pack's `contracts/panel-verdict.json`: the member, a verdict (a letter, `ABSTAIN`, or
+`unknown`), a confidence (`high`, `medium`, `low`, or `unknown`), the reasoning, and the evidence. A
+verdict that names an option must cite at least one piece of evidence; `unknown` and `ABSTAIN` need
+none, so an agent that cannot answer says so instead of guessing.
+
+A contract checks shape, not truth. The truth comes from the evidence, and a script confirms it, never
+a model:
+
+- a `file` entry names a file that exists under `--root` (a path that climbs out, an absolute path or a
+  link that points out is refused);
+- a `test` entry names `<file>::<test>` (or `<file>::<Class>::<test>`) and the file must define it: the
+  script reads the file with `ast` and never runs it, so a `def` in a string or a comment does not count;
+- a `quote` entry names a file and the exact words: they must appear in the file character for character
+  once runs of space, tab, CR and LF are collapsed (any other separator stays a character), so a different
+  case or a curly quote for a straight one fails
+  (`verify-quote.py` is looser on purpose, because it reads web pages).
+
+The errors come out one per line as `<field path>: <reason>`, in a fixed order. A handoff is a worker's
+text, so a key, a value, a path or a test name is never echoed as written: every character that hides
+(a control or format character, a private-use or unassigned one, a line separator, any space but the
+plain one, a variation selector), that looks like an angle bracket, or is `<`, `>` or a backslash is shown
+as `\xNN`, `\uNNNN` or `\UNNNNNNNN`. A key with a newline, a bidi override or hidden tag characters
+cannot forge a second line or smuggle text to the reader. Escaping covers what the validator prints; the
+evidence checks are unchanged. The exit code is `0` for a valid handoff, `1` for an invalid one, and `2`
+for a usage problem. Every check also prints one log line, and appends it to `--log` when that is given,
+naming the contract and its version (never anything the handoff said):
+
+```text
+- 2026-12-29T14:44Z HANDOFFCHECK contract=panel-verdict version=1 result=failed errors=2
+```
+
+This is the first slice. Still to build: sending an invalid handoff back with its errors up to a retry
+limit and turning the last failure into a "needs you" event, other contracts, other kinds of evidence,
+wiring the check into the panel steps, and scoring each contract's failure rate from the log.
+
 ## 🔁 When Nobody Can Cite: the Grounding Retry Loop
 
 ```mermaid
