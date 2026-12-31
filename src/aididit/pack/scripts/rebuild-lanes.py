@@ -34,6 +34,11 @@ it held:
     CRASH <branch>                a `crash/*` branch: listed for a person, never a lane
     KNOWN <branch> lane=<id>      a lane folder already names this branch
     UNPLACED <branch> reason=no-tasks|several-tasks|no-item|item-done|no-task-lines|lane-id-taken
+    SKIPPED <branch> call=<git subcommand> [lane=<id>] reason=git-timeout
+                                  a git call for this branch did not answer in time: the branch is left alone
+                                  and the others go on. `call` is a fixed word (diff, show, rev-parse), never
+                                  an argument. A call that no listing can start without ends the run instead:
+    STOP git-timeout call=<git subcommand>     (rev-parse, for-each-ref), exit 3, nothing listed or written
 
 A branch name is the remote's, and anyone who can push can choose it: every name printed here (the branch,
 the item, the lane) goes through `neutralise` (`push-branch.py`), so a character that hides, forges a line or
@@ -49,9 +54,10 @@ worktree and composes the prompt. Every value written to a ledger passes through
 `safe_field`.
 
 Exit codes (EXIT_MEANINGS): 0 nothing waits for a person, or every lane was rebuilt; 1 a lane is listed and
-not rebuilt, its PR state is unknown, or its lane id is taken; 2 not a repository, or a bad argument; 3 the
-remote could not be read (the fetch failed, or did not answer within FETCH_TIMEOUT), and nothing was listed
-or written.
+not rebuilt, its PR state is unknown, its lane id is taken, or a branch was skipped because a git call timed
+out; 2 not a repository, or a bad argument; 3 the remote could not be read (the fetch failed, or did not
+answer within FETCH_TIMEOUT), or a git call needed before any branch was listed did not answer, and nothing
+was listed or written. A git call that times out never ends the run with a traceback.
 """
 
 from __future__ import annotations
@@ -89,11 +95,15 @@ LEDGER_BRANCH = re.compile(r"\bbranch=(\S+)")
 DEFAULT_PR_LIMIT = 500
 GIT_TIMEOUT = 60.0
 FETCH_TIMEOUT = 180.0
+# The git subcommands this script runs: the only words a timeout report may name (never an argument).
+GIT_CALLS = ("rev-parse", "fetch", "for-each-ref", "diff", "show")
 EXIT_MEANINGS = {
     0: "nothing waits for a person, or every lane was rebuilt",
-    1: "a lane is listed and not rebuilt, its PR state is unknown, or its lane id is taken",
+    1: "a lane is listed and not rebuilt, its PR state is unknown, its lane id is taken, or a branch was"
+    " skipped because a git call timed out",
     2: "not a git repository, or a bad argument",
-    3: "the remote could not be read: nothing was listed or written",
+    3: "the remote could not be read, or a git call needed before any branch was listed did not answer:"
+    " nothing was listed or written",
 }
 NOTE = (
     "NOTE a rebuilt lane has no allowed paths: fill them in its handoff.md,"
@@ -110,23 +120,37 @@ def _git_env() -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
 
+class GitTimedOut(Exception):
+    """A git call did not answer within its timeout. `call` is the subcommand (one of GIT_CALLS), `lane` the
+    lane id the caller knew when it happened, or empty. It carries no argument and no output."""
+
+    def __init__(self, call: str):
+        super().__init__(call)
+        self.call = call
+        self.lane = ""
+
+
 def _git(run, repo: Path, *args: str, timeout: float = GIT_TIMEOUT, exact: bool = False):
     """Run git. `exact` reads the output as bytes and decodes it here: a text-mode read turns a lone CR into a
-    line feed, and a file of a remote branch must be read as it was committed."""
-    if exact:
-        done = run(["git", *args], cwd=repo, capture_output=True, env=_git_env(), timeout=timeout)
-        return subprocess.CompletedProcess(
-            done.args, done.returncode, done.stdout.decode("utf-8", errors="replace"), done.stderr
+    line feed, and a file of a remote branch must be read as it was committed. A call that does not answer
+    within its timeout raises GitTimedOut, which `main` reports; it never leaves as `TimeoutExpired`."""
+    try:
+        if exact:
+            done = run(["git", *args], cwd=repo, capture_output=True, env=_git_env(), timeout=timeout)
+            return subprocess.CompletedProcess(
+                done.args, done.returncode, done.stdout.decode("utf-8", errors="replace"), done.stderr
+            )
+        return run(
+            ["git", *args],
+            cwd=repo,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_git_env(),
+            timeout=timeout,
         )
-    return run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        env=_git_env(),
-        timeout=timeout,
-    )
+    except subprocess.TimeoutExpired:
+        raise GitTimedOut(args[0]) from None
 
 
 def read_items(path: Path | None) -> list[tuple[str, str]]:
@@ -287,7 +311,11 @@ def _classify(run, args, branch: str, ctx: dict) -> tuple[str, dict]:
     ref, column = item
     if column.lower() == "done":
         return "UNPLACED", {"reason": "item-done"}
-    text = _git(run, args.repo, "show", f"{args.remote}/{branch}:{files[0]}", exact=True).stdout
+    try:
+        text = _git(run, args.repo, "show", f"{args.remote}/{branch}:{files[0]}", exact=True).stdout
+    except GitTimedOut as error:
+        error.lane = lane_id(ref)
+        raise
     if not point.parse(text):
         return "UNPLACED", {"reason": "no-task-lines"}
     kind, task, done, total = point.next_task(text)
@@ -337,18 +365,32 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _skipped(branch: str, error: GitTimedOut) -> str:
+    """The line for a branch left alone because one of its git calls did not answer."""
+    lane = f" lane={neutralise(error.lane)}" if error.lane else ""
+    return f"SKIPPED {neutralise(branch)} call={error.call}{lane} reason=git-timeout"
+
+
 def main(
     argv: Sequence[str] | None = None,
     run: Callable = subprocess.run,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     args = _parser().parse_args(argv)
+    try:
+        return _main(args, run, now)
+    except GitTimedOut as error:  # a call the run needs before any branch is listed: stop, never a traceback
+        print(f"STOP git-timeout call={error.call}")
+        return 3
+
+
+def _main(args: argparse.Namespace, run: Callable, now: Callable[[], datetime]) -> int:
     if _git(run, args.repo, "rev-parse", "--git-dir").returncode != 0:
         print(f"rebuild-lanes: not a git repository: {args.repo}", file=sys.stderr)
         return 2
     try:
         fetched = _git(run, args.repo, "fetch", "--prune", args.remote, timeout=FETCH_TIMEOUT).returncode == 0
-    except subprocess.TimeoutExpired:
+    except GitTimedOut:
         fetched = False  # a fetch that does not answer is an unreachable remote, not a crash
     if not fetched:
         print("STOP remote-unreachable")
@@ -364,10 +406,17 @@ def main(
     waiting, lanes_listed = False, False
     when = now()
     for branch in _branches(run, args.repo, args.remote, args.default_branch):
-        kind, details = _classify(run, args, branch, ctx)
-        sha = _git(
-            run, args.repo, "rev-parse", "--short=7", f"refs/remotes/{args.remote}/{branch}"
-        ).stdout.strip()
+        details: dict = {}
+        try:
+            kind, details = _classify(run, args, branch, ctx)
+            sha = _git(
+                run, args.repo, "rev-parse", "--short=7", f"refs/remotes/{args.remote}/{branch}"
+            ).stdout.strip()
+        except GitTimedOut as error:  # this branch is left alone; the others are still listed
+            error.lane = error.lane or details.get("lane", "")
+            print(_skipped(branch, error))
+            waiting = True
+            continue
         print(_describe(kind, branch, details, sha))
         if kind == "LANE" and args.rebuild:
             lanes_listed = True
