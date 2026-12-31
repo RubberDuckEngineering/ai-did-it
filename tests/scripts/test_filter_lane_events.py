@@ -525,6 +525,62 @@ def test_a_valid_line_and_a_drop_notice_are_out_before_the_input_ends():
     assert notice == b"filter: dropped line 1: not-json\n"
 
 
+# -- a Windows-like text stream must not change what the filter writes -------------------------------------
+#
+# On Windows a text stream writes CRLF for every LF and encodes with the ANSI code page. A Monitor and the
+# ledger expect LF, so the filter sets its own stderr to LF and UTF-8. These rows force the same conditions on
+# any OS: the child starts with its stderr rebuilt as a cp1252 text stream that ends every line with CRLF.
+
+WINDOWS_LIKE = (
+    "import runpy, sys\n"
+    "sys.stderr.reconfigure(encoding='cp1252', errors='backslashreplace', newline='\\r\\n')\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
+
+
+def _windows_like(*args: str, data: bytes = b"") -> subprocess.CompletedProcess:
+    command = [sys.executable, "-c", WINDOWS_LIKE, str(SCRIPT), *args]
+    return subprocess.run(command, input=data, capture_output=True, check=False)
+
+
+def test_stderr_ends_every_line_with_a_line_feed_on_a_stream_that_would_add_a_carriage_return():
+    result = _windows_like("--summary", data=line() + b"\x81\xff\n" + b"not json\n")
+
+    assert result.returncode == 1
+    assert result.stdout == line()
+    assert result.stderr == (
+        b"filter: dropped line 2: not-utf8\n"
+        b"filter: dropped line 3: not-json\n"
+        b"filter: 1 passed, 2 dropped\n"
+        b"filter: rule not-json: 1\n"
+        b"filter: rule not-utf8: 1\n"
+    )
+
+
+def test_a_usage_error_is_written_as_utf8_with_line_feeds_whatever_the_code_page():
+    odd = chr(0x2603)
+
+    result = _windows_like("--burst", odd)
+
+    assert result.returncode == 2
+    assert f"'{odd}' is not a count of zero or more\n".encode() in result.stderr
+    assert b"\r" not in result.stderr
+
+
+def test_the_default_stderr_is_set_to_line_feeds_before_anything_is_written(monkeypatch):
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\r\n")
+    monkeypatch.setattr(sys, "stderr", stream)
+
+    code = _load().main([], stdin=io.BytesIO(b"x\n"), stdout=io.BytesIO())
+
+    stream.flush()
+    assert (code, stream.buffer.getvalue()) == (
+        1,
+        b"filter: dropped line 1: not-json\nfilter: 0 passed, 1 dropped\n",
+    )
+
+
 def test_a_closed_output_is_a_crash_not_a_clean_run():
     class Closed(io.BytesIO):
         def write(self, _):

@@ -257,6 +257,10 @@ def main(
     stdout: BinaryIO | None = None,
     stderr: TextIO | None = None,
 ) -> int:
+    if stderr is None:
+        # A text stream on Windows writes CRLF for every LF and encodes with the ANSI code page. Every line
+        # this filter writes ends in LF, and a Monitor or a ledger reading it expects that, so set it first.
+        sys.stderr.reconfigure(encoding="utf-8", newline="\n")
     args = _parse(argv)
     stdin = sys.stdin.buffer if stdin is None else stdin
     stdout = sys.stdout.buffer if stdout is None else stdout
