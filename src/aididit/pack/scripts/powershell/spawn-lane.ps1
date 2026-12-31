@@ -25,11 +25,20 @@
     link start. With no map, nothing changes. A dry run then also prints "DRY-RUN-ENV: NAME=value"
     lines for the environment the child would receive.
 
+    Per-station executor (optional): the `station_executors`, `station_models`, `station_escalation` and
+    `station_needs` sections give a station (a link, or merge) an executor (inline, subagent or floor), for a
+    floor station the model alias it runs on (resolved through the model map above at every link start) and
+    the escalation rule the lane follows when the step fails or is unsure. A floor station's child gets
+    AIDIDIT_EXECUTOR and AIDIDIT_ESCALATE in its environment; an inline or subagent station is run by the
+    calling session, so nothing is started. A config that gives merge to anything but inline, or a step that
+    needs the network or the token to a floor lane, is rejected when the config loads.
+
     Output on success: SPAWNED lane=<lane> link=<link> pid=<pid> log=<path>
     stdout goes to <link>.log; stderr goes to <link>.err.log beside it, because Start-Process
     cannot send both streams to one file.
-    Exit codes: 0 ok, 2 usage/validation error (including a malformed model map),
-                3 claude binary not found, 4 the link is assigned a model marked suspect.
+    Exit codes: 0 ok, 2 usage/validation error (including a malformed model map or station config),
+                3 claude binary not found, 4 the link is assigned a model marked suspect,
+                5 the link's station runs in the calling session (inline or subagent): nothing started.
     The prompt is encoded as a single argv element; it is never evaluated by a shell.
 #>
 [CmdletBinding(PositionalBinding = $false)]
@@ -55,8 +64,19 @@ $LedgerRoot = '.specify/aididit/lanes'
 $ExitUsage = 2
 $ExitNoClaude = 3
 $ExitSuspect = 4
+$ExitNotSpawned = 5
 $ConfigFile = '.specify/extensions/aididit/aididit-config.yml'
-$ModelSections = @('models', 'link_models', 'model_pins', 'model_bins', 'model_env')
+$ModelSections = @(
+    'models', 'link_models', 'model_pins', 'model_bins', 'model_env',
+    'station_executors', 'station_models', 'station_escalation', 'station_needs'
+)
+$Stations = @('ideate', 'draft', 'iterate', 'deliver', 'investigate', 'tidy', 'merge')
+$Executors = @('inline', 'subagent', 'floor')
+$Escalations = @('inline', 'subagent', 'stop')
+$Needs = @('network', 'token')
+# Stations that push, open or merge a pull request: they need the network and the token. A project adds
+# more with station_needs.
+$BuiltInNeedsStations = @('iterate', 'deliver', 'merge')
 $PinVariables = @('ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL')
 $EntryPattern = '^\s+([A-Za-z0-9][A-Za-z0-9._-]*):\s*(.*)$'
 $EnvKeyPattern = '^[A-Za-z0-9_-]+\.[A-Za-z_][A-Za-z0-9_]*$'
@@ -101,6 +121,25 @@ function Read-ModelMap {
             'model_env' {
                 if ($key -notmatch $EnvKeyPattern) { Stop-WithConfigError "model_env: key '$key' must be <model>.<NAME>" }
             }
+            { $_ -like 'station_*' } {
+                if ($Stations -cnotcontains $key) {
+                    Stop-WithConfigError "${section}: '$key' is not a station (one of: $($Stations -join ' '))"
+                }
+                if (-not $value) { Stop-WithConfigError "${section}: station '$key' has no value" }
+                if ($section -ceq 'station_executors' -and $Executors -cnotcontains $value) {
+                    Stop-WithConfigError "station_executors: station '$key' has unknown executor '$value' (one of: $($Executors -join ' '))"
+                }
+                if ($section -ceq 'station_escalation' -and $Escalations -cnotcontains $value) {
+                    Stop-WithConfigError "station_escalation: station '$key' has unknown escalation rule '$value' (one of: $($Escalations -join ' '))"
+                }
+                if ($section -ceq 'station_needs') {
+                    foreach ($need in (@($value -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }))) {
+                        if ($Needs -cnotcontains $need) {
+                            Stop-WithConfigError "station_needs: station '$key' lists unknown need '$need' (use network and token)"
+                        }
+                    }
+                }
+            }
         }
         $ModelRows.Add([pscustomobject]@{ Section = $section; Key = $key; Value = $value })
     }
@@ -125,6 +164,52 @@ function Test-ModelKnown([string]$Model) {
         if ($row.Section -ceq 'model_env' -and $row.Key.Substring(0, $row.Key.IndexOf('.')) -ceq $Model) { return $true }
     }
     return $false
+}
+
+# "the network", "the token" or "the network and the token" when the station needs either (built in for the
+# stations that push or merge, plus station_needs), else an empty string.
+function Get-StationNeedsText([string]$Station) {
+    $network = $false
+    $token = $false
+    if ($BuiltInNeedsStations -ccontains $Station) { $network = $true; $token = $true }
+    foreach ($need in (Get-ModelList 'station_needs' $Station)) {
+        if ($need -ceq 'network') { $network = $true }
+        if ($need -ceq 'token') { $token = $true }
+    }
+    if ($network -and $token) { return 'the network and the token' }
+    if ($network) { return 'the network' }
+    if ($token) { return 'the token' }
+    return ''
+}
+
+# The rules that hold for the whole config, whichever link starts. Station order.
+function Test-StationRules {
+    foreach ($station in $Stations) {
+        $executor = Get-ModelMapValue 'station_executors' $station
+        $stationModel = Get-ModelMapValue 'station_models' $station
+        $escalation = Get-ModelMapValue 'station_escalation' $station
+        if (-not $executor) {
+            if ($stationModel) { Stop-WithConfigError "station '$station' has an alias in station_models but no executor in station_executors" }
+            if ($escalation) { Stop-WithConfigError "station '$station' has a rule in station_escalation but no executor in station_executors" }
+            continue
+        }
+        if ($station -ceq 'merge' -and $executor -cne 'inline') {
+            Stop-WithConfigError "station_executors: station 'merge' cannot be given to the $executor executor: merge cannot be delegated (only inline is allowed)"
+        }
+        if ($executor -cne 'floor') {
+            if ($stationModel) { Stop-WithConfigError "station_models: station '$station' runs on the $executor executor; an alias applies only to the floor executor" }
+            if ($escalation) { Stop-WithConfigError "station_escalation: station '$station' runs on the $executor executor; an escalation rule applies only to the floor executor" }
+            continue
+        }
+        $needs = Get-StationNeedsText $station
+        if ($needs) { Stop-WithConfigError "station_executors: station '$station' needs $needs, so it cannot run on the floor executor" }
+        if (-not $stationModel) { Stop-WithConfigError "station '$station' runs on the floor executor but station_models has no alias for it" }
+        if (-not $escalation) { Stop-WithConfigError "station '$station' runs on the floor executor but station_escalation has no rule for it" }
+        $linkModel = Get-ModelMapValue 'link_models' $station
+        if ($linkModel -and $linkModel -cne $stationModel) {
+            Stop-WithConfigError "station '$station' has model '$linkModel' in link_models but alias '$stationModel' in station_models; use one"
+        }
+    }
 }
 
 # Encodes one argument so the child's argv parser (Windows CommandLineToArgvW rules, which
@@ -163,9 +248,20 @@ $claudeBin = if ($env:AIDIDIT_CLAUDE_BIN) { $env:AIDIDIT_CLAUDE_BIN } else { 'cl
 # (the global binary, as before). The map is read here, at every link start, and never cached.
 $childEnv = [System.Collections.Generic.List[string]]::new()
 Read-ModelMap
+Test-StationRules
+# The station's executor (optional): a floor station's alias takes the place of the link's model; a station
+# the calling session runs (inline, subagent) starts no session.
+$executor = Get-ModelMapValue 'station_executors' $Link
 $suspects = Get-ModelList 'models' 'suspect'
-$model = Get-ModelMapValue 'link_models' $Link
-if ($model) {
+$model = ''
+if ($executor -ceq 'floor') {
+    $model = Get-ModelMapValue 'station_models' $Link
+} elseif ($executor -cne 'inline' -and $executor -cne 'subagent') {
+    $model = Get-ModelMapValue 'link_models' $Link
+}
+if ($executor -ceq 'inline' -or $executor -ceq 'subagent') {
+    $model = ''
+} elseif ($model) {
     if ($suspects -ccontains $model) {
         [Console]::Error.WriteLine("spawn-lane: link '$Link' is assigned model '$model', which is marked suspect in $ConfigFile; clear it (models.suspect) or assign another model")
         exit $ExitSuspect
@@ -188,6 +284,13 @@ if ($model) {
     }
 }
 
+$escalation = ''
+if ($executor -ceq 'floor') {
+    $escalation = Get-ModelMapValue 'station_escalation' $Link
+    $childEnv.Add('AIDIDIT_EXECUTOR=floor')
+    $childEnv.Add("AIDIDIT_ESCALATE=$escalation")
+}
+
 $claudeArgs = if ($Mode -eq 'claude-remote') {
     @('--remote-control', "${Lane}-${Link}", $prompt)
 } else {
@@ -198,7 +301,17 @@ if ($DryRun) {
     $line = "DRY-RUN: $claudeBin " + ($claudeArgs -join ' ')
     Write-Output $line.Replace("`r", '\r').Replace("`n", '\n')
     foreach ($pair in $childEnv) { Write-Output "DRY-RUN-ENV: $pair" }
+    if ($executor -ceq 'floor') {
+        Write-Output "DRY-RUN-EXECUTOR: floor model=$model escalate=$escalation"
+    } elseif ($executor) {
+        Write-Output "DRY-RUN-EXECUTOR: $executor"
+    }
     exit 0
+}
+
+if ($executor -ceq 'inline' -or $executor -ceq 'subagent') {
+    [Console]::Error.WriteLine("spawn-lane: link '$Link' is set to run on the $executor executor in $ConfigFile (station_executors); nothing was started: run it in the calling session")
+    exit $ExitNotSpawned
 }
 
 $resolved = Get-Command -Name $claudeBin -CommandType Application -ErrorAction SilentlyContinue |
