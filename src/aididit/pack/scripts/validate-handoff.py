@@ -16,8 +16,10 @@ script, never a model, confirms it. Each evidence entry is one of:
 A path must stay under --root (default: the current folder): an absolute path, a `..` that climbs out, or a
 link that points out is refused. A test is looked up by reading the file with `ast`; it is never run, and a
 `def` inside a string, a comment, a docstring or another function does not count. A quote must appear in the
-file character for character once every run of whitespace is collapsed to one space and the ends are trimmed:
-case, punctuation and typography still have to match (unlike verify-quote.py, which is looser on purpose).
+file character for character once every run of space, tab, CR and LF is collapsed to one space and the ends
+are trimmed: case, punctuation and typography still have to match (unlike verify-quote.py, which is looser on
+purpose), and any other separator (a line or paragraph separator, NEL, a form feed, a no-break space) is a
+character like any other, never a space.
 
 Output: one error per line on stdout, `<field path>: <reason>`, in the contract's field order and then the
 evidence in order. One log line on stderr (and appended to --log when given), in the lane ledger's shape:
@@ -314,9 +316,17 @@ def _test_errors(where: str, entry: dict, root: Path) -> list[str]:
     return [f"{where}.ref: no test named {neutralise(test)} in {owner}"]
 
 
+BLANKS = re.compile(r"[ \t\r\n]+")
+
+
 def collapse(text: str) -> str:
-    """Whitespace runs become one space and the ends are trimmed; nothing else changes."""
-    return " ".join(text.split())
+    """Runs of space, tab, CR and LF become one space and the ends are trimmed; nothing else changes.
+
+    Splitting on any Unicode whitespace would also treat a line or paragraph separator, NEL, a vertical tab, a
+    form feed, the information separators and a no-break space as blanks, so a character a reader may not see
+    would stand for a space. Here it stays the character it is, and a quote that has it matches only a file
+    that has it."""
+    return BLANKS.sub(" ", text).strip(" ")
 
 
 def _quote_errors(where: str, entry: dict, root: Path) -> list[str]:

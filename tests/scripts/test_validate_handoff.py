@@ -391,6 +391,48 @@ def test_a_quote_matches_once_whitespace_is_collapsed(root, capsys):
     assert check(root, handoff, capsys)[:2] == (0, [])
 
 
+def test_a_quote_matches_a_file_with_carriage_returns_before_its_line_feeds(root, capsys):
+    (root / "docs" / "crlf.md").write_bytes(b"make it work,\r\nmake it right,\r\n\r\n  make it fast.\r\n")
+
+    handoff = evidence(
+        {"kind": "quote", "ref": "docs/crlf.md", "text": "make it work, make it right,\nmake it fast."}
+    )
+
+    assert check(root, handoff, capsys)[:2] == (0, [])
+
+
+# Only a space, a tab, a line feed and a carriage return collapse. Every other character that Python's
+# `str.split()` would call whitespace (a line or paragraph separator, NEL, a vertical tab, a form feed, the
+# information separators, a no-break space) is a character like any other here: it never stands for a space,
+# so hidden text cannot make a quote match a file it does not match as a person reads it.
+OTHER_SEPARATORS = {
+    "line-separator": 0x2028,
+    "paragraph-separator": 0x2029,
+    "next-line": 0x0085,
+    "vertical-tab": 0x000B,
+    "form-feed": 0x000C,
+    "file-separator": 0x001C,
+    "no-break-space": 0x00A0,
+    "ideographic-space": 0x3000,
+}
+
+
+@pytest.mark.parametrize("code_point", OTHER_SEPARATORS.values(), ids=list(OTHER_SEPARATORS))
+def test_a_separator_other_than_space_tab_and_line_ends_does_not_stand_for_a_space(root, capsys, code_point):
+    separator = chr(code_point)
+    (root / "docs" / "hidden.md").write_text(f"alpha{separator}beta\n", encoding="utf-8")
+    (root / "docs" / "plain.md").write_text("alpha beta\n", encoding="utf-8")
+    spaced = {"kind": "quote", "ref": "docs/hidden.md", "text": "alpha beta"}
+    exact = {"kind": "quote", "ref": "docs/hidden.md", "text": f"alpha{separator}beta"}
+    hidden_in_quote = {"kind": "quote", "ref": "docs/plain.md", "text": f"alpha{separator}beta"}
+
+    assert errors_of(root, evidence(spaced), capsys) == ["evidence[0].text: not found in docs/hidden.md"]
+    assert errors_of(root, evidence(exact), capsys) == []
+    assert errors_of(root, evidence(hidden_in_quote), capsys) == [
+        "evidence[0].text: not found in docs/plain.md"
+    ]
+
+
 def test_a_quote_that_is_not_in_the_file_is_an_error(root, capsys):
     handoff = evidence({"kind": "quote", "ref": "docs/notes.md", "text": "make it cheap"})
 

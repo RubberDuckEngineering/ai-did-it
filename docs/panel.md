@@ -101,7 +101,8 @@ a model:
 - a `test` entry names `<file>::<test>` (or `<file>::<Class>::<test>`) and the file must define it: the
   script reads the file with `ast` and never runs it, so a `def` in a string or a comment does not count;
 - a `quote` entry names a file and the exact words: they must appear in the file character for character
-  once runs of whitespace are collapsed, so a different case or a curly quote for a straight one fails
+  once runs of space, tab, CR and LF are collapsed (any other separator stays a character), so a different
+  case or a curly quote for a straight one fails
   (`verify-quote.py` is looser on purpose, because it reads web pages).
 
 The errors come out one per line as `<field path>: <reason>`, in a fixed order. A handoff is a worker's
