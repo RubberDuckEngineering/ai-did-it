@@ -165,8 +165,19 @@ measurements: [Little's law](sources.md#little-1961) says fewer lanes in flight 
 [Reinertsen](sources.md#reinertsen-2009) argues for small batches, but neither gives a number for
 your endpoint. Measure at a few lane counts before you raise the batch size.
 
+The scan does not read the project's config: Assemble passes `--batch-size` and `--max-parallel` from
+`lanes.resume_batch_size` and `lanes.max_parallel`, and without `--max-parallel` the batch is not capped by
+the project's limit.
+
 The aggregate report, and the orchestrator resume file, list every lane that was resumed and what was
-redone.
+redone. At the start of a run Assemble also reads an existing resume file as data, after the scan, for the
+queue order, the serialized groups and the reasons lanes are `BLOCKED`, to report them and to order the
+relaunch. Lanes update that file, so a value in it is a claim: a lane's allowed paths come from its handoff
+note and its persisted kickoff, and the merge conditions from `delivery.merge`, never from the file. Where
+the file differs, Assemble prints one `RESUME-FILE-MISMATCH <lane-id> <field>` line per lane and field
+(never the file's text), tells you, and uses the sources. A `BLOCKED` mark may hold a lane back until you
+look; it never releases or relaunches one. The ledgers decide what runs, a missing or stale file is no
+error, and an existing file is never deleted or edited there (the run's first rewrite replaces it).
 
 ## 💾 Saving Work Off the Machine
 

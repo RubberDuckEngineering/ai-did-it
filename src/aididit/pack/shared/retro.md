@@ -152,7 +152,7 @@ tokens: <figure and source, or "not exposed">
 
 | Stage | Persistence |
 |---|---|
-| Draft, Iterate, Deliver | Commit the retro file on the lane branch by explicit path with the retro commit subject, then push. It rides the PR to the default branch. Deliver's is the last that can. |
+| Draft, Iterate, Deliver | Commit the retro file on the lane branch by explicit path with the retro commit subject, then push it with `scripts/push-branch.py` (Iterate: "Pushing after each task"; Deliver: Phase 4, with `--strict`; Draft never pushes, Iterate's first push carries its retro). It rides the PR to the default branch. Deliver's is the last that can. |
 | Ideate (Mode B), lane continues | If the lane branch exists (a lane: Assemble created it), commit it on that branch by explicit path the same way; it rides the PR with the rest. If no branch exists yet (a direct run), write it to `.specify/aididit/lanes/<lane-id>/ideate-retro.md` instead; Draft copies it to `<retro.directory>/<lane-id>/ideate.md` once it has created the branch, and commits it. |
 | Ideate (Mode B), lane ends at Ideate | No PR will carry it. Do not write it under `<retro.directory>` or commit it: a commit on a branch nobody opens a PR for is stranded. Put the retro in a board `comment` on the work item and in the handoff note. |
 | Investigate | Post-merge: no branch. Do not write a file under `<retro.directory>`. Put the retro in the QA record (a board `comment` headed `## Retro`) and, verbatim, in the handoff note, where Tidy reads it. |

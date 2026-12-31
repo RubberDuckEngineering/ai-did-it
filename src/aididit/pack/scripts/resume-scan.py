@@ -42,6 +42,9 @@ A link counts as running only when its SPAWNED entry carries a `boot=` marker eq
 machine's boot marker and its pid is alive. After a reboot the old pid can belong to an unrelated
 process, so a marker from another boot, or no marker at all, means not running. `--boot-id` prints
 the current marker (exit 3 and no output when the platform cannot supply one).
+
+The caller must pass `--max-parallel` from `lanes.max_parallel`; without it the batch is not capped by the
+project's limit (`--batch-size` alone is used as given). The script does not read the project's config.
 """
 
 from __future__ import annotations
