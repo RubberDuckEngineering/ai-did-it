@@ -106,6 +106,7 @@ extension's.
 | [The lifecycle](docs/lifecycle.md) | Lanes, the handoff baton, loop budgets, who decides what |
 | [The seven stages](docs/stages.md) | Every stage drawn as a flow |
 | [The panel](docs/panel.md) | How cited rulings are made, and when a human is called |
+| [The Pattern Primer](docs/pattern-primer.md) | The plays a story is primed with at Draft, and the contract that checks them |
 | [Boards and lanes](docs/board-and-lanes.md) | Board columns and providers, lane runners, the spawn scripts |
 | [The CLI](docs/cli.md) | `install`, `uninstall`, `doctor`, step by step |
 | [The brand book](docs/brand.md) | The palette, the diagram rules, the voice, and why it all works in dark mode |

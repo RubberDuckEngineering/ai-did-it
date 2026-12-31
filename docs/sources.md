@@ -188,6 +188,9 @@ information in the middle of a long input less reliably than information at eith
 <https://www.trychroma.com/research/context-rot>. Measured performance falls as input length
 grows, even on simple tasks and well inside the context window.
 
+<a id="gulli"></a>**[gulli]** Gulli, A. *Agentic Design Patterns*. Springer. A catalogue of agentic
+techniques; the Pattern Primer's technique labels follow its list.
+
 ## Structure and architecture
 
 <a id="parnas-1972"></a>**[parnas-1972]** Parnas, D. L. (1972). On the criteria to be used in

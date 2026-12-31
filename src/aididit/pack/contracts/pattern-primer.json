@@ -1,0 +1,112 @@
+{
+  "name": "pattern-primer",
+  "version": 1,
+  "description": "The Pattern Primer's handoff: up to 3 plays picked for a task, each with its risk, Before bullets (guard), During signals (watch), After bullets (proof) and fallback; or unmatched, which is a valid answer when no signal has evidence.",
+  "fields": {
+    "contract": {"type": "string", "required": true, "const": "@name"},
+    "version": {"type": "integer", "required": true, "const": "@version"},
+    "task": {"type": "string", "required": true, "nonempty": true},
+    "size": {"type": "string", "required": true, "enum": ["small", "medium", "large"]},
+    "size_source": {"type": "string", "required": true, "enum": ["given", "estimated"]},
+    "station": {
+      "type": "string",
+      "enum": ["ideate", "draft", "iterate", "deliver", "investigate", "tidy"]
+    },
+    "signals": {
+      "type": "list",
+      "required": true,
+      "items": {
+        "type": "object",
+        "fields": {
+          "name": {
+            "type": "string",
+            "required": true,
+            "enum": [
+              "unknowns",
+              "irreversible",
+              "many-items",
+              "many-steps",
+              "outside-facts",
+              "delegating",
+              "options",
+              "quality-bar",
+              "long-running",
+              "broken",
+              "mixed-inputs",
+              "cost",
+              "agent-design"
+            ]
+          },
+          "evidence": {"type": "string", "required": true, "nonempty": true}
+        }
+      }
+    },
+    "plays": {
+      "type": "list",
+      "required": true,
+      "max_items": 3,
+      "items": {
+        "type": "object",
+        "fields": {
+          "name": {"type": "string", "required": true, "nonempty": true},
+          "score": {"type": "integer", "required": true},
+          "risk": {"type": "string", "required": true, "nonempty": true},
+          "guard": {
+            "type": "list",
+            "required": true,
+            "min_items": 1,
+            "items": {"type": "string", "nonempty": true}
+          },
+          "watch": {
+            "type": "list",
+            "required": true,
+            "min_items": 1,
+            "items": {"type": "string", "nonempty": true}
+          },
+          "proof": {
+            "type": "list",
+            "required": true,
+            "min_items": 1,
+            "items": {"type": "string", "nonempty": true}
+          },
+          "fallback": {"type": "string", "required": true, "nonempty": true}
+        }
+      }
+    },
+    "runners_up": {
+      "type": "list",
+      "required": true,
+      "max_items": 2,
+      "items": {
+        "type": "object",
+        "fields": {
+          "name": {"type": "string", "required": true, "nonempty": true},
+          "score": {"type": "integer", "required": true}
+        }
+      }
+    },
+    "unmatched": {"type": "boolean", "required": true}
+  },
+  "rules": [
+    {
+      "when": {"field": "unmatched", "equals": true},
+      "then": {"field": "plays", "max_items": 0},
+      "error": "must be empty when unmatched is true"
+    },
+    {
+      "when": {"field": "unmatched", "equals": true},
+      "then": {"field": "signals", "max_items": 0},
+      "error": "must be empty when unmatched is true"
+    },
+    {
+      "when": {"field": "unmatched", "equals": true},
+      "then": {"field": "runners_up", "max_items": 0},
+      "error": "must be empty when unmatched is true"
+    },
+    {
+      "when": {"field": "unmatched", "equals": false},
+      "then": {"field": "plays", "min_items": 1},
+      "error": "needs at least one item when unmatched is false"
+    }
+  ]
+}
