@@ -372,6 +372,16 @@ WINDOWS_LIKE = ["PROGRAMFILES", "appdata", "COMPUTERNAME", "OS", "PROCESSOR_ARCH
 NOT_ON_THE_LIST = ["__CF_OTHER", "ProgramFilesX", *WINDOWS_LIKE]
 # Names that differ in more than case, in both orders of upper case, underscore and lower case.
 MIXED = ["Zed", "alpha", "_B", "a_b", "path2", "ProgramFilesX", "__CF_OTHER", "B2", "b1"]
+# Names the allowlist spells in one exact case; their lower-case spellings are other names on a POSIX
+# system, and bash keeps that exact-case rule for them. On a Windows environment block a lower-case
+# spelling of a name the environment already holds is the same name, so each row injects only
+# spellings that have no upper-case twin in its environment. Git for Windows' bash sets TEMP and TMP
+# itself (SHELL_OWN_NAMES): `temp` and `tmp` would collapse into them there, so they are tested in a
+# POSIX-only row, next to the real ones.
+LOWER_CASE_OF_ALLOWED = ["home", "lang", "tz", "tmpdir", "userprofile", "pathext"]
+LOWER_CASE_NEXT_TO_ITS_OWN = ["temp", "tmp"]
+SHELL_OWN_NAMES = ["TEMP", "TMP"]
+LOWER_CASE_ROW = "the lower-case spellings of the allowed names"
 
 
 def _names(extra: list[str]) -> dict[str, str]:
@@ -437,13 +447,22 @@ INJECTIONS = {
     "the platform names": INJECTED,
     "the names that are not on the list": [*INJECTED, *NOT_ON_THE_LIST],
     "the byte-order names": MIXED,
+    LOWER_CASE_ROW: LOWER_CASE_OF_ALLOWED,
 }
+
+
+def _row_base_names(row: str) -> list[str]:
+    """The names a row's environment holds before its injection: the calling environment's own (minus
+    the allowed basics the lower-case row replaces) and the names Git for Windows' bash adds."""
+    environment = parent(Path("project"), Path("child"))
+    if row == LOWER_CASE_ROW:
+        environment = _without_allowed_basics(environment)
+    return [*environment, *SHELL_OWN_NAMES]
 
 
 @pytest.mark.parametrize("row", INJECTIONS)
 def test_no_two_names_injected_together_are_the_same_name_when_case_is_ignored(row):
-    base = list(parent(Path("project"), Path("child")))
-    names = [*base, *INJECTIONS[row]]
+    names = [*_row_base_names(row), *INJECTIONS[row]]
     folded = [name.lower() for name in names]
 
     twins = sorted({name for name in names if folded.count(name.lower()) > 1})
@@ -494,8 +513,6 @@ WINDOWS_SPELLINGS = [
     "windir",
 ]
 LOOK_ALIKES = ["SYSTEMROOTX", "XSYSTEMROOT", "COMSPECS", "WINDIRS", "SystemRoot2", "Comspec_"]
-# Names the allowlist spells in one exact case; their lower-case spellings are other names on a POSIX system.
-LOWER_CASE_OF_ALLOWED = ["home", "lang", "tz", "tmp", "temp", "tmpdir", "userprofile", "pathext"]
 BASH_ONLY = [shell for shell in SHELLS if shell.id == "bash"]
 CASE_SENSITIVE_ONLY = pytest.mark.skipif(
     sys.platform == "win32", reason="a Windows environment block ignores case: it cannot hold PATH and path"
@@ -558,10 +575,24 @@ def _without_allowed_basics(environment: dict[str, str]) -> dict[str, str]:
 def test_bash_still_drops_the_lower_case_spelling_of_every_other_allowed_name(shell, flags, project, child):
     write_config(project, FLOOR)
     environment = _without_allowed_basics(parent(project, child[0])) | _names(LOWER_CASE_OF_ALLOWED)
+    # Git for Windows' bash adds TEMP and TMP to its own environment: the row carries them too, and passes the
+    # whole through the Windows block, so it holds on a Windows runner as it does here.
+    environment = windows_block(environment | _names(SHELL_OWN_NAMES))
 
     result = _dry(shell, flags, project, child, environment)
 
     assert dropped_names(result.stdout) == sorted([*PLANTED, *LOWER_CASE_OF_ALLOWED])
+
+
+@CASE_SENSITIVE_ONLY
+@pytest.mark.parametrize(("shell", "flags"), BASH_ONLY)
+def test_bash_still_drops_a_lower_case_temp_and_tmp_next_to_the_real_ones(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = parent(project, child[0], **_names([*SHELL_OWN_NAMES, *LOWER_CASE_NEXT_TO_ITS_OWN]))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *LOWER_CASE_NEXT_TO_ITS_OWN])
 
 
 @CASE_SENSITIVE_ONLY
