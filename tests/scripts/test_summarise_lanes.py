@@ -495,6 +495,11 @@ def test_a_crash_exits_2_names_only_its_type_and_prints_nothing_on_stdout(lanes,
     assert (code, out, err) == (2, "", "summarise: crashed: RuntimeError\n")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="os.devnull is the reserved name nul on Windows, which a link in a folder does not reach as a "
+    "device file; a folder named like the events file covers not-a-regular-file on every system",
+)
 def test_a_file_that_is_not_a_regular_file_is_unreadable_and_counted(lanes):
     null = Path(os.devnull)
     if not null.exists() or null.is_file():
@@ -664,6 +669,21 @@ def test_the_script_runs_on_its_own_and_prints_the_summary(lanes):
 # -- the escape -----------------------------------------------------------------------------------------
 
 
+def test_a_lane_folder_named_with_odd_characters_every_system_allows_is_shown_escaped(lanes):
+    name = "x" + chr(0xE0041) + chr(0x202E) + "lane=evil status=done" + chr(0xE9)
+    (lanes / name).mkdir()
+
+    code, out, _ = run("--lanes-dir", str(lanes))
+
+    shown = "x" + esc(0xE0041) + esc(0x202E) + "lane=evil" + esc(0x20) + "status=done" + esc(0xE9)
+    assert code == 0
+    assert out.split("\n") == [NONE_LINE.format(lane=shown), footer(1), ""]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows refuses an escape character, a line feed and a backslash in a folder name",
+)
 def test_a_lane_folder_named_to_forge_a_line_is_shown_escaped_on_one_line(lanes):
     name = (
         "x"
@@ -700,6 +720,21 @@ def test_a_lane_folder_named_to_forge_a_line_is_shown_escaped_on_one_line(lanes)
     assert out.split("\n") == [NONE_LINE.format(lane=shown), footer(1), ""]
 
 
+def test_a_long_folder_name_is_cut_at_64_characters_before_it_is_escaped_on_every_system(lanes):
+    (lanes / ("a" * 200)).mkdir()
+    (lanes / ("b" * 63 + chr(0xE9) * 5)).mkdir()
+
+    _, out, _ = run("--lanes-dir", str(lanes))
+
+    assert out.split("\n") == [
+        NONE_LINE.format(lane="a" * 64),
+        NONE_LINE.format(lane="b" * 63 + esc(0xE9)),
+        footer(2),
+        "",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows refuses a control character in a folder name")
 def test_a_long_folder_name_is_cut_at_64_characters_before_it_is_escaped(lanes):
     (lanes / ("a" * 200)).mkdir()
     (lanes / ("b" * 63 + chr(7) * 5)).mkdir()
