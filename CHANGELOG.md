@@ -185,6 +185,13 @@ All notable changes to this project are documented here. The format follows
   `BLOCKED` mark never releases or relaunches a lane, the ledgers decide, a missing or stale file is no
   error, and an existing file is never deleted or edited there. The retro persistence row and the CI-dispatch rule, which said "push" without a
   command, now name `scripts/push-branch.py`.
+- **The bash floor kept none of the Windows variables on Git for Windows.** Git for Windows' bash presents
+  `SystemRoot`, `ComSpec` and `windir` in upper case (`SYSTEMROOT`, `COMSPEC`, `WINDIR`), and
+  `spawn-lane.sh` compared the allowlist exactly, so a floor child started by it lost all three, and a
+  Windows process cannot start without `SystemRoot`. The script now matches those three names, and only
+  those, without regard to case and passes each on under the spelling it arrived in. Every other name keeps
+  its exact, case-sensitive match (`path`, `home`, `lang` and `tz` in lower case are still dropped), the
+  dry run no longer lists a kept name and still lists a dropped one, and the allowlist itself is unchanged.
 - **A refused push now records the real branch name.** A push refused because the branch is the default
   branch, or has a bad name, was recorded as `branch=HEAD`. It now records the name (`HEAD` stays only for a
   detached HEAD, which has none).
