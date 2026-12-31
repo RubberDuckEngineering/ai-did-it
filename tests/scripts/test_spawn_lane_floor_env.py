@@ -363,27 +363,33 @@ PLANTED = ["AIDIDITX", "GH_TOKEN", "GITHUB_TOKEN", "LCX_THING", "MY_THING", "SSH
 # What the rows inject, spelled out here and not read from PLATFORM_NAMES, so that emptying, widening or
 # adding to that list changes what the rows see: the macOS name and the Git for Windows bash names.
 INJECTED = ["__CF_USER_TEXT_ENCODING", "EXEPATH", "MSYSTEM", "PLINK_PROTOCOL", "TERM"]
-# Names a Windows process carries that are NOT on the fixed list: they must keep showing as dropped.
-WINDOWS_LIKE = [
-    "ProgramFiles",
-    "PROGRAMFILES",
-    "APPDATA",
-    "appdata",
-    "COMPUTERNAME",
-    "OS",
-    "PROCESSOR_ARCHITECTURE",
-]
+# Names a Windows process carries that are NOT on the fixed list: they must keep showing as dropped. ONE
+# spelling per name: a Windows environment block ignores case, so two spellings of one name (ProgramFiles
+# and PROGRAMFILES) collapse into a single name before either script sees them. A case variant of a name on
+# the fixed list is covered by the helper's unit row, which runs on every OS.
+WINDOWS_LIKE = ["PROGRAMFILES", "appdata", "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE"]
 NOT_ON_THE_LIST = ["__CF_OTHER", "ProgramFilesX", *WINDOWS_LIKE]
+# Names that differ in more than case, in both orders of upper case, underscore and lower case.
+MIXED = ["Zed", "alpha", "_B", "a_b", "path2", "ProgramFilesX", "__CF_OTHER", "B2", "b1"]
 
 
 def _names(extra: list[str]) -> dict[str, str]:
     return dict.fromkeys(extra, MARKER)
 
 
+def windows_block(environment: dict[str, str]) -> dict[str, str]:
+    """The environment as a Windows process holds it: names compare without regard to case, so two
+    spellings of one name are one entry, and the last one given is the spelling that stays. The rows pass
+    their environment through this on every OS, so a name that only exists as a case twin of another fails
+    here the way it does on a Windows runner."""
+    kept = {name.lower(): name for name in environment}
+    return {name: environment[name] for name in kept.values()}
+
+
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
 def test_the_platform_names_are_listed_by_the_dry_run_and_left_out_by_name_only(shell, flags, project, child):
     write_config(project, FLOOR)
-    environment = parent(project, child[0], **_names(INJECTED))
+    environment = windows_block(parent(project, child[0], **_names(INJECTED)))
 
     result = _dry(shell, flags, project, child, environment)
 
@@ -395,7 +401,7 @@ def test_the_platform_names_are_listed_by_the_dry_run_and_left_out_by_name_only(
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
 def test_a_name_that_is_not_on_the_fixed_list_still_shows_as_dropped(shell, flags, project, child):
     write_config(project, FLOOR)
-    environment = parent(project, child[0], **_names([*INJECTED, *NOT_ON_THE_LIST]))
+    environment = windows_block(parent(project, child[0], **_names([*INJECTED, *NOT_ON_THE_LIST])))
 
     result = _dry(shell, flags, project, child, environment)
 
@@ -405,14 +411,13 @@ def test_a_name_that_is_not_on_the_fixed_list_still_shows_as_dropped(shell, flag
 @pytest.mark.parametrize(("shell", "flags"), SHELLS)
 def test_both_shells_list_the_dropped_names_in_the_same_byte_order(shell, flags, project, child):
     write_config(project, FLOOR)
-    mixed = ["Zed", "alpha", "_B", "a_b", "path2", "ProgramFilesX", "__CF_OTHER", "B2", "b1"]
-    environment = parent(project, child[0], **_names(mixed))
+    environment = windows_block(parent(project, child[0], **_names(MIXED)))
 
     result = _dry(shell, flags, project, child, environment)
 
     # Upper case before `_` before lower case, as a byte sort gives; PowerShell sorts ordinally too.
-    assert dropped_names(result.stdout) == sorted([*PLANTED, *mixed])
-    assert sorted(mixed) == ["B2", "ProgramFilesX", "Zed", "_B", "__CF_OTHER", "a_b", "alpha", "b1", "path2"]
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *MIXED])
+    assert sorted(MIXED) == ["B2", "ProgramFilesX", "Zed", "_B", "__CF_OTHER", "a_b", "alpha", "b1", "path2"]
 
 
 @SPAWN_ONLY
@@ -421,9 +426,34 @@ def test_no_platform_name_reaches_a_floor_child_and_the_allowlist_is_as_it_was(s
     write_config(project, FLOOR)
     injected = _names([*INJECTED, *NOT_ON_THE_LIST])
 
-    seen = floor_child_env(shell, flags, project, child, parent(project, child[0], **injected))
+    seen = floor_child_env(shell, flags, project, child, windows_block(parent(project, child[0], **injected)))
 
     assert names_of(seen) == EXPECTED_NAMES
+
+
+# What each row above injects on top of the calling environment's own names, from the constants the rows use.
+INJECTIONS = {
+    "the platform names": INJECTED,
+    "the names that are not on the list": [*INJECTED, *NOT_ON_THE_LIST],
+    "the byte-order names": MIXED,
+}
+
+
+@pytest.mark.parametrize("row", INJECTIONS)
+def test_no_two_names_injected_together_are_the_same_name_when_case_is_ignored(row):
+    base = list(parent(Path("project"), Path("child")))
+    names = [*base, *INJECTIONS[row]]
+    folded = [name.lower() for name in names]
+
+    twins = sorted({name for name in names if folded.count(name.lower()) > 1})
+
+    assert twins == [], "a Windows environment block would hold each of these once, whatever the spelling"
+
+
+def test_a_windows_block_keeps_one_spelling_of_a_name_and_the_last_one_given():
+    environment = {"ProgramFiles": "a", "PATH": "p", "PROGRAMFILES": "b", "Path2": "q"}
+
+    assert windows_block(environment) == {"PATH": "p", "PROGRAMFILES": "b", "Path2": "q"}
 
 
 def test_only_the_exact_platform_names_are_taken_out_of_a_dropped_line():
