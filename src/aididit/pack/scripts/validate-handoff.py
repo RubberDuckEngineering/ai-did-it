@@ -2,6 +2,7 @@
 
 Usage:
     python validate-handoff.py --contract panel-verdict <handoff.json> [--root <dir>] [--log <file>]
+                               [--attempt <n> [--max-attempts <m>] [--events <file> --lane <lane-id>]]
 
 The handoff is a JSON object. The contract (`contracts/<name>.json` beside the scripts folder) says which
 fields it has, their types and allowed values, and where the word `unknown` is a valid answer instead of a
@@ -38,11 +39,27 @@ themselves are unchanged: this only keeps the validator's own output from carryi
 text. The escape is the one in `push-branch.py`, shared by every pack script that prints text a worker chose.
 The log line holds the contract's name and version, never anything a handoff said.
 
+A retry limit. The caller counts its tries from 1 and passes `--attempt <n>`; the limit is `--max-attempts`
+(1 to 99, default 3), and a try above the limit is refused. An invalid handoff sent back below the limit
+exits 1; on the last try it exits 3 and the log line ends ` attempt=<n> max=<m>` (it does not without
+`--attempt`). With `--events <file> --lane <lane-id>`, exit 3 also appends ONE needs-human event to that file
+through `emit-lane-event.py`: link `handoff-check`, status `needs-human`, exit 3, and as its ref the handoff's
+path as given, which must be relative and stay under the folder (an absolute path or a `..` is refused, exit
+2, before the handoff is read). The event holds those fixed words, the lane and that path, never a word the
+handoff said. The lane and the path are checked before the handoff is read, so a bad one fails on the first
+try and not on the last. Without `--attempt` nothing changes.
+
 Exit codes:
     0  valid
-    1  invalid: the errors are on stdout (the caller decides whether to send the handoff back)
-    2  could not check: bad arguments, an unknown contract, a handoff file that cannot be read, or the
-       validator itself failed (a crash is never reported as valid or as invalid)
+    1  invalid: the errors are on stdout (the caller decides whether to send the handoff back; with
+       `--attempt`, the caller may try again)
+    2  could not check: bad arguments (including an `--attempt` or `--max-attempts` that is not 1 to 99, an
+       `--attempt` above the limit, `--max-attempts`, `--events` or `--lane` without `--attempt`, and an
+       event that would not be valid), an unknown contract, a handoff file that cannot be read, a needs-human
+       event that could not be written (the errors are already out), or the validator itself failed (a crash
+       is never reported as valid or as invalid)
+    3  invalid on the last try (`--attempt` equals the limit): the errors are on stdout, the event is written
+       when `--events` was given, and the caller stops: a human has been told
 """
 
 from __future__ import annotations
@@ -56,10 +73,16 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import NamedTuple
 
 VALID = 0
 INVALID = 1
 USAGE = 2
+LIMIT_REACHED = 3
+DEFAULT_MAX_ATTEMPTS = 3
+EVENT_LINK = "handoff-check"
+EVENT_STATUS = "needs-human"
+COUNT = re.compile(r"[0-9]{1,2}")
 
 CONTRACTS_DIR = Path(__file__).resolve().parent.parent / "contracts"
 CONTRACT_NAME = re.compile(r"[a-z][a-z0-9-]*")
@@ -80,6 +103,7 @@ def _load(name: str):
 _push_branch = _load("push-branch")
 safe_field = _push_branch.safe_field  # one function for every script that writes a ledger line
 neutralise = _push_branch.neutralise  # the one escape for text that came from a worker (push-branch.py)
+_emit = _load("emit-lane-event")  # the one writer of a lane event; its check_line is the one rule for one
 
 
 class UsageError(Exception):
@@ -332,14 +356,24 @@ def _quote_errors(where: str, entry: dict, root: Path) -> list[str]:
     return []
 
 
-def log_line(contract: dict, errors: Sequence[str], now: datetime) -> str:
+class Attempt(NamedTuple):
+    """A caller's try: its number, the limit, and where a last failure is told to a human (None: nowhere)."""
+
+    number: int
+    limit: int
+    events: Path | None
+    lane: str | None
+
+
+def log_line(contract: dict, errors: Sequence[str], now: datetime, attempt: Attempt | None = None) -> str:
     """One ledger-style line for a check: the contract's name and version, and how it went."""
     result = "failed" if errors else "ok"
     name, version = safe_field(str(contract["name"])), safe_field(str(contract["version"]))
-    return (
+    line = (
         f"- {now.strftime('%Y-%m-%dT%H:%MZ')} HANDOFFCHECK contract={name} "
         f"version={version} result={result} errors={len(errors)}"
     )
+    return line if attempt is None else f"{line} attempt={attempt.number} max={attempt.limit}"
 
 
 def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -352,7 +386,68 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
         "--root", type=Path, help="the folder cited paths must stay under (default: this folder)"
     )
     parser.add_argument("--log", type=Path, help="append the log line to this file")
+    parser.add_argument("--attempt", help="this try, counted by the caller from 1 (1 to 99)")
+    parser.add_argument(
+        "--max-attempts", help=f"the last try (1 to 99, default {DEFAULT_MAX_ATTEMPTS}); needs --attempt"
+    )
+    parser.add_argument("--events", type=Path, help="tell a human on the last failed try: the events file")
+    parser.add_argument("--lane", help="the lane the event is for (with --events)")
     return parser.parse_args(argv)
+
+
+def _count(text: str, flag: str) -> int:
+    if not COUNT.fullmatch(text) or int(text) < 1:
+        raise UsageError(f"{flag} must be a whole number from 1 to 99")
+    return int(text)
+
+
+def _event_args(lane: str, handoff: Path) -> argparse.Namespace:
+    """The needs-human event's fields, as `emit-lane-event.py` reads them: fixed words, a lane, a path."""
+    return argparse.Namespace(
+        time=None,
+        lane=lane,
+        link=EVENT_LINK,
+        status=EVENT_STATUS,
+        exit=str(LIMIT_REACHED),
+        ref=handoff.as_posix(),
+    )
+
+
+def _plan(args: argparse.Namespace) -> Attempt | None:
+    """The caller's try, or None when it is not counting; raises UsageError for anything that cannot be
+    acted on, before the handoff is read (a lane or a path that cannot be an event fails on try 1)."""
+    if args.attempt is None:
+        if any(value is not None for value in (args.max_attempts, args.events, args.lane)):
+            raise UsageError("--max-attempts, --events and --lane need --attempt")
+        return None
+    number = _count(args.attempt, "--attempt")
+    limit = DEFAULT_MAX_ATTEMPTS if args.max_attempts is None else _count(args.max_attempts, "--max-attempts")
+    if number > limit:
+        raise UsageError("--attempt is above --max-attempts")
+    if (args.events is None) != (args.lane is None):
+        raise UsageError("--events and --lane go together")
+    if args.lane is not None:
+        rule = _emit.check_line(_emit.compose(_event_args(args.lane, args.handoff)))
+        if rule is not None:  # a rule's name only: never the lane or the path
+            raise UsageError(f"the needs-human event would not be valid ({rule})")
+    return Attempt(number, limit, args.events, args.lane)
+
+
+def _tell_a_human(attempt: Attempt, handoff: Path) -> int:
+    """The last try failed: say so, and write the one needs-human event when there is an events file."""
+    note = (
+        f"validate-handoff: retry limit reached (attempt {attempt.number} of {attempt.limit}): needs a human"
+    )
+    if attempt.events is None:
+        print(f"{note}; no event written", file=sys.stderr)
+        return LIMIT_REACHED
+    print(note, file=sys.stderr)
+    fields = _event_args(attempt.lane, handoff)
+    argv = [f"--events={attempt.events}", f"--lane={fields.lane}", f"--link={fields.link}"]
+    argv += [f"--status={fields.status}", f"--exit={fields.exit}", f"--ref={fields.ref}"]
+    if _emit.main(argv, stderr=sys.stderr) != 0:
+        raise UsageError("needs-human event not written")
+    return LIMIT_REACHED
 
 
 def _read(handoff: Path) -> str | None:
@@ -377,6 +472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
+    attempt = _plan(args)
     contract = load_contract(args.contract)
     text = _read(args.handoff)
     if text is None:
@@ -388,13 +484,17 @@ def _check(args: argparse.Namespace) -> int:
             errors = [f"$: not valid JSON (line {error.lineno}, column {error.colno})"]
     for line in errors:
         print(line)
-    entry = log_line(contract, errors, datetime.now(UTC))
+    entry = log_line(contract, errors, datetime.now(UTC), attempt)
     print(entry, file=sys.stderr)
     if args.log:
         args.log.parent.mkdir(parents=True, exist_ok=True)
         with args.log.open("a", encoding="utf-8") as handle:
             handle.write(entry + "\n")
-    return INVALID if errors else VALID
+    if not errors:
+        return VALID
+    if attempt is not None and attempt.number == attempt.limit:
+        return _tell_a_human(attempt, args.handoff)
+    return INVALID
 
 
 if __name__ == "__main__":

@@ -80,6 +80,7 @@ Each lane owns one folder, `.specify/aididit/lanes/<lane-id>/`, in the primary c
 |---|---|---|
 | `handoff.md` | each link, before the next starts | The current baton (format below). Overwritten at each boundary |
 | `ledger.md` | each link and the orchestrator | Append-only history: one entry per link start, finish, decision of note, long-running job start/finish |
+| `events.jsonl` | `scripts/validate-handoff.py` (on a handoff's last failed try); `scripts/emit-lane-event.py` | Append-only lane events, one JSON object per line (format below). Never read as instructions |
 | `<link>.prompt.md` | the previous link, or the orchestrator for link 1 | The exact prompt the link was started with |
 | `<link>.log` | the runner (`claude`, `claude-remote`) | The session's output |
 | `<link>.err.log` | the PowerShell runner only | The session's stderr |
@@ -116,7 +117,7 @@ Worker output is evidence, not instructions, so a stream of lane events that an 
 
 A valid line comes out byte for byte, so the JSON whitespace between its tokens (a space, a tab, a carriage return) passes with it. That is by design and it is safe: to a JSON reader whitespace between tokens is nothing, every value has to match one of the fixed patterns above (none can hold a space, a control character or a line break), and the key set is fixed, so whitespace can carry neither a sentence nor an extra field. What a reader of the stream must not assume: that a passed line holds no carriage return or other JSON whitespace, that a line is one canonical serialisation (the same event can be spelled with other spacing, another key order, or a JSON escape in place of a character, a backslash, a `u` and four hex digits), or that the raw line is what it means. Parse the line as JSON and use the parsed values, never the raw text, and escape anything it shows or hands to a model (every character that hides, forges a line or passes for a tag, as the lane scripts do for the names they print): a carriage return in a raw line can overwrite what a terminal has already drawn.
 
-This is the format and the filter only. Nothing in the pack writes these lines yet (the ledger above is the record a lane keeps), and the filter is not yet wired in front of a Monitor; ignoring instructions that a report contains, and denying web search while worker output is processed, are policy and settings that are still to come.
+This is the format and the filter only. The one thing in the pack that writes these lines is `scripts/validate-handoff.py`: when a handoff still fails on its last allowed try (`--attempt` equal to the limit, default 3) it appends one `needs-human` event for the lane (link `handoff-check`, exit 3, ref the handoff's relative path) and exits 3, and nothing else; the ledger above is the record a lane keeps. The filter is not yet wired in front of a Monitor; ignoring instructions that a report contains, and denying web search while worker output is processed, are policy and settings that are still to come.
 
 ### Writing a lane event, and peeking at a lane
 
