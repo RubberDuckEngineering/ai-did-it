@@ -10,6 +10,7 @@ placeholder model names; nothing here touches a network.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -27,6 +28,11 @@ PIN_VARIABLES = (
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 )
 VOLATILE = ("PWD", "OLDPWD", "SHLVL", "_", "PSModulePath")
+# On macOS, CoreFoundation sets this in any process that loads it (PowerShell does), as
+# 0x<user id>:0x0:0x0, so the PowerShell script's child inherits it with no help from the scripts. Only that
+# name in that shape is left out of the capture: any other variable, or a different value, still shows.
+PLATFORM_MARKER = "__CF_USER_TEXT_ENCODING"
+PLATFORM_MARKER_SHAPE = re.compile(r"0x[0-9A-F]+:0x[0-9A-F]+:0x[0-9A-F]+")
 SPAWN_ONLY = pytest.mark.skipif(BASH is None or sys.platform == "win32", reason="POSIX detached spawn")
 
 
@@ -116,8 +122,12 @@ def normalised(lines: list[str], project: Path) -> str:
     """The child's argv and environment with what varies per run (paths, shell bookkeeping) replaced."""
     out = []
     for line in lines:
-        name = line.split("=", 1)[0]
-        if name in VOLATILE or name == "PATH":
+        name, _, value = line.partition("=")
+        if (
+            name in VOLATILE
+            or name == "PATH"
+            or (name == PLATFORM_MARKER and PLATFORM_MARKER_SHAPE.fullmatch(value))
+        ):
             continue
         out.append(line.replace(str(project), "<project>"))
     return "\n".join(out) + "\n"
@@ -157,6 +167,38 @@ def test_without_a_map_the_command_line_and_environment_are_the_golden(
     golden = (GOLDEN_DIR / f"spawn-lane-{id_}.txt").read_text(encoding="utf-8")
     assert normalised(lines, project) == golden
     assert not set(PIN_VARIABLES) & set(env_of(lines))
+
+
+# A macOS process carries variables the platform adds, not the scripts: CoreFoundation sets
+# `__CF_USER_TEXT_ENCODING` (0x<user id>:0x0:0x0) in any process that loads it, PowerShell included,
+# and a terminal adds `TERM_PROGRAM`. The scripts inherit the environment as they always did.
+MACOS_LIKE = {"__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0", "TERM_PROGRAM": "term-a"}
+
+
+@SPAWN_ONLY
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_an_environment_with_macos_variables_still_matches_the_golden(shell, flags, project, child):
+    id_ = "bash" if shell is _bash else "pwsh"
+
+    lines = spawn(shell, flags, project, child, env=MACOS_LIKE)
+
+    golden = (GOLDEN_DIR / f"spawn-lane-{id_}.txt").read_text(encoding="utf-8")
+    # No allowlist was added: an inherited variable reaches the child, and is the one extra line.
+    assert env_of(lines)["TERM_PROGRAM"] == "term-a"
+    assert normalised(lines, project) == golden.replace(
+        "LANG=C.UTF-8\n", "LANG=C.UTF-8\nTERM_PROGRAM=term-a\n"
+    )
+
+
+def test_only_the_platform_marker_in_its_own_shape_is_left_out_of_the_capture(project):
+    kept = [
+        "__CF_USER_TEXT_ENCODING=leaked",
+        "__CF_USER_TEXT_ENCODING=",
+        "__CF_OTHER=0x1F5:0x0:0x0",
+        "TERM_PROGRAM=term-a",
+    ]
+
+    assert normalised(["__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x0", *kept], project) == "\n".join(kept) + "\n"
 
 
 # -- AC1: an assigned model reaches the child, at its pin ------------------------------------
