@@ -63,7 +63,9 @@ ENTRY = re.compile(r"^- \S+ (?P<kind>[A-Z]+) (?P<rest>.*)$")
 
 
 def git(cwd, *args, check=True):
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GIT_ENV, check=False)
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=GIT_ENV, check=False
+    )
     assert not check or done.returncode == 0, done.stderr
     return done.stdout.strip()
 
@@ -437,6 +439,7 @@ def test_a_staged_symlink_entry_is_outside_without_needing_a_real_symlink(box, c
         input="../x",
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=GIT_ENV,
     ).stdout.strip()
     git(box.work, "update-index", "--add", "--cacheinfo", f"120000,{blob},src/staged-link")
@@ -738,6 +741,7 @@ def test_the_script_runs_as_a_program(box):
         [sys.executable, str(SCRIPT), "--lane", LANE, "--repo", str(box.work), *tail],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=GIT_ENV,
         check=False,
     )
@@ -862,6 +866,7 @@ def test_a_tracked_symlink_that_was_deleted_is_still_a_symlink_and_outside(box, 
         input="../x",
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=GIT_ENV,
     ).stdout.strip()
     git(box.work, "update-index", "--add", "--cacheinfo", f"120000,{blob},src/old-link")

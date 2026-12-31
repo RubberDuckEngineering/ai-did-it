@@ -44,7 +44,9 @@ NOW = datetime(2026, 12, 18, 21, 0, tzinfo=UTC)
 
 
 def git(cwd, *args, check=True):
-    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GIT_ENV, check=False)
+    done = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=GIT_ENV, check=False
+    )
     assert not check or done.returncode == 0, done.stderr
     return done.stdout.strip()
 
@@ -187,6 +189,7 @@ def test_rebuild_recreates_only_the_first_lane_and_the_scan_and_resume_point_pic
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert done.stdout.strip() == "NEXT T003 done=2 total=4"
@@ -542,6 +545,7 @@ def test_the_script_runs_as_a_program(drilled):
         [sys.executable, str(SCRIPT), "--repo", str(drilled.fresh), "--lanes-dir", str(drilled.lanes), *tail],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=GIT_ENV,
         check=False,
     )

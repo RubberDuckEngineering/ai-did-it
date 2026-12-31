@@ -574,12 +574,14 @@ def test_the_script_runs_as_a_process_and_names_no_path(log):
         [sys.executable, str(SCRIPT), "--log", str(log), "-n", "5"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     bad = subprocess.run(
         [sys.executable, str(SCRIPT), "--log", str(log.parent / "none.log")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 

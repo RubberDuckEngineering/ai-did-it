@@ -348,15 +348,22 @@ def test_a_partial_write_is_finished(events, monkeypatch):
 
 def test_the_script_runs_as_a_process(events):
     good = subprocess.run(
-        [sys.executable, str(SCRIPT), *argv(events)], capture_output=True, text=True, check=False
+        [sys.executable, str(SCRIPT), *argv(events)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
     bad = subprocess.run(
         [sys.executable, str(SCRIPT), *argv(events, status="running")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
-    none = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, check=False)
+    none = subprocess.run(
+        [sys.executable, str(SCRIPT)], capture_output=True, text=True, encoding="utf-8", check=False
+    )
 
     assert (good.returncode, good.stdout, good.stderr) == (0, "", "")
     assert (bad.returncode, bad.stdout, bad.stderr) == (2, "", "emit: invalid event: bad-status\n")

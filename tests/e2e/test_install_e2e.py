@@ -80,6 +80,7 @@ def test_the_installed_citation_verifier_runs_where_the_panel_says_it_is(install
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
     )
 

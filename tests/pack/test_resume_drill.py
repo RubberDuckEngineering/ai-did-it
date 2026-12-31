@@ -41,7 +41,9 @@ GIT_ENV = {
 
 
 def git(cwd, *args):
-    run = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=GIT_ENV, check=False)
+    run = subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", env=GIT_ENV, check=False
+    )
     assert run.returncode == 0, run.stderr
     return run.stdout.strip()
 
@@ -88,7 +90,11 @@ class Machine:
             str(self.config),
         ]
         return subprocess.run(
-            [*argv, *(["--strict"] if strict else [])], capture_output=True, text=True, check=False
+            [*argv, *(["--strict"] if strict else [])],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         )
 
     def do_task(self, number):
@@ -109,6 +115,7 @@ class Machine:
             [sys.executable, POINT, "--tasks", str(self.work / TASKS_FILE)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         return run.returncode, run.stdout.strip()

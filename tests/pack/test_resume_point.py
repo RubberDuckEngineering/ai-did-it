@@ -113,6 +113,7 @@ def test_the_script_runs_as_a_program(tmp_path):
         [sys.executable, str(PACK_DIR / SCRIPT), "--tasks", str(tasks)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 

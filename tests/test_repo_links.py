@@ -22,7 +22,9 @@ CURRENT_REPOS = {"ai-did-it"}
 
 
 def _tracked_files() -> list[Path]:
-    listed = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True, check=True)
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True
+    )
     return [REPO / name for name in listed.stdout.split("\0") if name]
 
 

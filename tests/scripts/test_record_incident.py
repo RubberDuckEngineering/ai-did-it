@@ -454,7 +454,11 @@ def test_a_crash_is_never_reported_as_recorded_and_never_echoes_its_text(paths, 
 
 def _process(arguments: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(SCRIPT), *arguments], capture_output=True, text=True, check=False
+        [sys.executable, str(SCRIPT), *arguments],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
 
 
