@@ -35,7 +35,8 @@ surrogate, line and paragraph separators, every space but the plain one, variati
 characters that draw nothing), that looks like an angle bracket, or is `<`, `>` or a backslash is shown as
 `\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`, so an error is always exactly one line of visible text. The checks
 themselves are unchanged: this only keeps the validator's own output from carrying a worker's hidden or forged
-text. The log line holds the contract's name and version, never anything a handoff said.
+text. The escape is the one in `push-branch.py`, shared by every pack script that prints text a worker chose.
+The log line holds the contract's name and version, never anything a handoff said.
 
 Exit codes:
     0  valid
@@ -52,7 +53,6 @@ import importlib.util
 import json
 import re
 import sys
-import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -65,45 +65,6 @@ CONTRACTS_DIR = Path(__file__).resolve().parent.parent / "contracts"
 CONTRACT_NAME = re.compile(r"[a-z][a-z0-9-]*")
 PARAMETER_SUFFIX = re.compile(r"\[.*\]\Z", re.DOTALL)
 SHOWN_LIMIT = 60
-TEXT_LIMIT = 500
-CUT_MARK = "...[cut]"
-# The escape below is a copy of peek-lane.py's, with U+180F added: merge the two into one shared helper.
-# Escaped by Unicode category: control, format, unassigned, private use, surrogate, line and paragraph
-# separator. Every space but the plain one (category Zs) is escaped too. The tables are those of the Python
-# that runs this script: a character assigned in a newer Unicode than that is unassigned (Cn) here, and
-# escaped, which is the safe way to be wrong.
-ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
-# Escaped whatever their category: the replacement character, the angle-bracket look-alikes, and the
-# characters Unicode files under letters and marks that draw nothing (variation selectors, the grapheme
-# joiner, Hangul and Braille blanks, Khmer inherent vowels, Mongolian free variation selectors).
-ESCAPED_CODES = frozenset(
-    {
-        0xFFFD,
-        0x2039,
-        0x203A,
-        0x2329,
-        0x232A,
-        0x27E8,
-        0x27E9,
-        0x3008,
-        0x3009,
-        0xFE64,
-        0xFE65,
-        0xFF1C,
-        0xFF1E,
-        0x034F,
-        0x115F,
-        0x1160,
-        0x17B4,
-        0x17B5,
-        0x2800,
-        0x3164,
-        0xFFA0,
-        *range(0x180B, 0x1810),
-        *range(0xFE00, 0xFE10),
-        *range(0xE0100, 0xE01F0),
-    }
-)
 TYPE_NAMES = {str: "string", bool: "boolean", int: "integer", float: "number", list: "list", dict: "object"}
 
 
@@ -116,7 +77,9 @@ def _load(name: str):
     return module
 
 
-safe_field = _load("push-branch").safe_field  # one function for every script that writes a ledger line
+_push_branch = _load("push-branch")
+safe_field = _push_branch.safe_field  # one function for every script that writes a ledger line
+neutralise = _push_branch.neutralise  # the one escape for text that came from a worker (push-branch.py)
 
 
 class UsageError(Exception):
@@ -138,38 +101,6 @@ def load_contract(name: str) -> dict:
 
 def type_name(value: object) -> str:
     return TYPE_NAMES.get(type(value), "null" if value is None else type(value).__name__)
-
-
-def _escaped(character: str) -> bool:
-    """Whether the character is shown as an escape: not a tab, not the plain space, and not visible text."""
-    if character in "\t ":
-        return False
-    category = unicodedata.category(character)
-    return (
-        character in "<>"
-        or ord(character) in ESCAPED_CODES
-        or category in ESCAPED_CATEGORIES
-        or category == "Zs"
-    )
-
-
-def _escape(character: str) -> str:
-    code = ord(character)
-    if character == "\\":
-        return "\\\\"
-    if character == "\r":
-        return "\\r"
-    if not _escaped(character):
-        return character
-    if code < 0x100:
-        return f"\\x{code:02x}"
-    return f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
-
-
-def neutralise(text: str) -> str:
-    """The text made safe to show: cut, then every character that could form a tag or hide text escaped."""
-    escaped = "".join(_escape(character) for character in text[:TEXT_LIMIT])
-    return escaped + CUT_MARK if len(text) > TEXT_LIMIT else escaped
 
 
 def _show(value: object) -> str:
