@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -372,6 +373,16 @@ WINDOWS_LIKE = ["PROGRAMFILES", "appdata", "COMPUTERNAME", "OS", "PROCESSOR_ARCH
 NOT_ON_THE_LIST = ["__CF_OTHER", "ProgramFilesX", *WINDOWS_LIKE]
 # Names that differ in more than case, in both orders of upper case, underscore and lower case.
 MIXED = ["Zed", "alpha", "_B", "a_b", "path2", "ProgramFilesX", "__CF_OTHER", "B2", "b1"]
+# Names the allowlist spells in one exact case; their lower-case spellings are other names on a POSIX
+# system, and bash keeps that exact-case rule for them. On a Windows environment block a lower-case
+# spelling of a name the environment already holds is the same name, so each row injects only
+# spellings that have no upper-case twin in its environment. Git for Windows' bash sets TEMP and TMP
+# itself (SHELL_OWN_NAMES): `temp` and `tmp` would collapse into them there, so they are tested in a
+# POSIX-only row, next to the real ones.
+LOWER_CASE_OF_ALLOWED = ["home", "lang", "tz", "tmpdir", "userprofile", "pathext"]
+LOWER_CASE_NEXT_TO_ITS_OWN = ["temp", "tmp"]
+SHELL_OWN_NAMES = ["TEMP", "TMP"]
+LOWER_CASE_ROW = "the lower-case spellings of the allowed names"
 
 
 def _names(extra: list[str]) -> dict[str, str]:
@@ -437,13 +448,22 @@ INJECTIONS = {
     "the platform names": INJECTED,
     "the names that are not on the list": [*INJECTED, *NOT_ON_THE_LIST],
     "the byte-order names": MIXED,
+    LOWER_CASE_ROW: LOWER_CASE_OF_ALLOWED,
 }
+
+
+def _row_base_names(row: str) -> list[str]:
+    """The names a row's environment holds before its injection: the calling environment's own (minus
+    the allowed basics the lower-case row replaces) and the names Git for Windows' bash adds."""
+    environment = parent(Path("project"), Path("child"))
+    if row == LOWER_CASE_ROW:
+        environment = _without_allowed_basics(environment)
+    return [*environment, *SHELL_OWN_NAMES]
 
 
 @pytest.mark.parametrize("row", INJECTIONS)
 def test_no_two_names_injected_together_are_the_same_name_when_case_is_ignored(row):
-    base = list(parent(Path("project"), Path("child")))
-    names = [*base, *INJECTIONS[row]]
+    names = [*_row_base_names(row), *INJECTIONS[row]]
     folded = [name.lower() for name in names]
 
     twins = sorted({name for name in names if folded.count(name.lower()) > 1})
@@ -472,6 +492,127 @@ def test_the_fixed_list_holds_no_credential_name_and_no_allowed_name():
         assert re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
         assert not CREDENTIAL_NAME.search(name), name
         assert name not in ALLOWED and not name.startswith(tuple(PREFIXES)), name
+
+
+# -- the three Windows names, in the case a shell presents them -------------------------------------
+#
+# Git for Windows' bash shows SystemRoot, ComSpec and windir in upper case (SYSTEMROOT, COMSPEC, WINDIR) and
+# a Windows process cannot start without SystemRoot. The bash floor matches those three names, and only
+# those, without regard to case and hands the child each under the spelling it arrived in; PowerShell folds
+# case for the whole allowlist already. Every other name stays an exact match in bash. Each environment below
+# holds ONE spelling of a name, as a Windows environment block does.
+
+WINDOWS_SPELLINGS = [
+    "SYSTEMROOT",
+    "systemroot",
+    "SystemRoot",
+    "COMSPEC",
+    "comspec",
+    "ComSpec",
+    "WINDIR",
+    "WinDir",
+    "windir",
+]
+LOOK_ALIKES = ["SYSTEMROOTX", "XSYSTEMROOT", "COMSPECS", "WINDIRS", "SystemRoot2", "Comspec_"]
+BASH_ONLY = [shell for shell in SHELLS if shell.id == "bash"]
+CASE_SENSITIVE_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows environment block ignores case: it cannot hold PATH and path"
+)
+
+
+@SPAWN_ONLY
+@pytest.mark.parametrize("spelling", WINDOWS_SPELLINGS)
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_a_windows_name_reaches_a_floor_child_in_the_case_it_arrived_in(
+    shell, flags, project, child, spelling
+):
+    write_config(project, FLOOR)
+    environment = windows_block(parent(project, child[0], **{spelling: "windows-value"}))
+
+    seen = floor_child_env(shell, flags, project, child, environment)
+
+    assert seen[spelling] == "windows-value"
+    assert names_of(seen) == EXPECTED_NAMES | {spelling}
+
+
+@pytest.mark.parametrize("spelling", WINDOWS_SPELLINGS)
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_a_kept_windows_name_is_not_listed_as_dropped(shell, flags, project, child, spelling):
+    write_config(project, FLOOR)
+    environment = windows_block(parent(project, child[0], **{spelling: MARKER}))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == PLANTED
+
+
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_a_name_that_only_looks_like_a_windows_name_is_dropped_and_listed(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = windows_block(parent(project, child[0], **_names(LOOK_ALIKES)))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *LOOK_ALIKES])
+    assert MARKER not in result.stdout + result.stderr
+
+
+@SPAWN_ONLY
+@pytest.mark.parametrize(("shell", "flags"), SHELLS)
+def test_a_look_alike_of_a_windows_name_never_reaches_a_floor_child(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = windows_block(parent(project, child[0], **_names(LOOK_ALIKES)))
+
+    seen = floor_child_env(shell, flags, project, child, environment)
+
+    assert names_of(seen) == EXPECTED_NAMES
+
+
+def _without_allowed_basics(environment: dict[str, str]) -> dict[str, str]:
+    return {name: value for name, value in environment.items() if name.lower() not in LOWER_CASE_OF_ALLOWED}
+
+
+@pytest.mark.parametrize(("shell", "flags"), BASH_ONLY)
+def test_bash_still_drops_the_lower_case_spelling_of_every_other_allowed_name(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = _without_allowed_basics(parent(project, child[0])) | _names(LOWER_CASE_OF_ALLOWED)
+    # Git for Windows' bash adds TEMP and TMP to its own environment: the row carries them too, and passes the
+    # whole through the Windows block, so it holds on a Windows runner as it does here.
+    environment = windows_block(environment | _names(SHELL_OWN_NAMES))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *LOWER_CASE_OF_ALLOWED])
+
+
+@CASE_SENSITIVE_ONLY
+@pytest.mark.parametrize(("shell", "flags"), BASH_ONLY)
+def test_bash_still_drops_a_lower_case_temp_and_tmp_next_to_the_real_ones(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = parent(project, child[0], **_names([*SHELL_OWN_NAMES, *LOWER_CASE_NEXT_TO_ITS_OWN]))
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == sorted([*PLANTED, *LOWER_CASE_NEXT_TO_ITS_OWN])
+
+
+@CASE_SENSITIVE_ONLY
+@pytest.mark.parametrize(("shell", "flags"), BASH_ONLY)
+def test_bash_still_drops_a_lower_case_path_next_to_the_real_one(shell, flags, project, child):
+    write_config(project, FLOOR)
+    environment = parent(project, child[0], path=MARKER, Path=MARKER)
+
+    result = _dry(shell, flags, project, child, environment)
+
+    assert dropped_names(result.stdout) == sorted([*PLANTED, "Path", "path"])
+
+
+def test_no_environment_of_the_windows_name_rows_holds_two_spellings_of_one_name():
+    base = list(parent(Path("project"), Path("child")))
+    for names in ([*base, *LOOK_ALIKES], *([*base, spelling] for spelling in WINDOWS_SPELLINGS)):
+        folded = [name.lower() for name in names]
+        assert sorted({name for name in names if folded.count(name.lower()) > 1}) == []
+    assert len({name.lower() for name in LOWER_CASE_OF_ALLOWED}) == len(LOWER_CASE_OF_ALLOWED)
 
 
 # -- links that are not floor stations inherit, as before ------------------------------------------

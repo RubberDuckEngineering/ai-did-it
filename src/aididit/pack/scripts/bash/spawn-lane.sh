@@ -66,6 +66,9 @@ readonly PIN_VARIABLES=(ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MO
 # in shared/lane-runner.md): exact names, then prefixes. FLOOR_UNREPORTED are names the shells add themselves:
 # they are dropped like the rest but never listed by the dry run.
 readonly FLOOR_ALLOWED=(PATH HOME USERPROFILE TEMP TMP TMPDIR LANG TZ SystemRoot ComSpec PATHEXT windir)
+# Git for Windows bash presents SystemRoot, ComSpec and windir in upper case (SYSTEMROOT, COMSPEC, WINDIR), and a
+# Windows process cannot start without SystemRoot, so those three names, and only those, are also matched without
+# regard to case (see windows_name_any_case); the child gets each under the spelling it arrived in.
 readonly FLOOR_PREFIXES=(LC_ AIDIDIT_)
 readonly FLOOR_UNREPORTED=(_ PWD OLDPWD SHLVL PSModulePath)
 readonly CREDENTIAL_SUFFIX_RULE='it ends in _TOKEN, _KEY, _SECRET or _PASSWORD'
@@ -97,6 +100,16 @@ in_list() {
     for item in "$@"; do
         if [ "$word" = "$item" ]; then return 0; fi
     done
+    return 1
+}
+
+# windows_name_any_case <name>: success when the name is SystemRoot, ComSpec or windir in any case. Spelled as a
+# case pattern with one bracket pair per letter, so it needs no bash 4 lower-casing and no fork, and a name that
+# only starts or ends like one of them (SYSTEMROOTX, XCOMSPEC) does not match.
+windows_name_any_case() {
+    case "$1" in
+        [Ss][Yy][Ss][Tt][Ee][Mm][Rr][Oo][Oo][Tt] | [Cc][Oo][Mm][Ss][Pp][Ee][Cc] | [Ww][Ii][Nn][Dd][Ii][Rr]) return 0 ;;
+    esac
     return 1
 }
 
@@ -292,7 +305,7 @@ build_floor_env() {
     while IFS= read -r name; do
         [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         keep=0
-        if in_list "$name" "${FLOOR_ALLOWED[@]}"; then keep=1; fi
+        if in_list "$name" "${FLOOR_ALLOWED[@]}" || windows_name_any_case "$name"; then keep=1; fi
         for prefix in "${FLOOR_PREFIXES[@]}"; do
             if [[ "$name" == "$prefix"* ]]; then keep=1; fi
         done
