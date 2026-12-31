@@ -48,6 +48,12 @@ REGISTRY = {
         "scripts/test_peek_lane.py",
         "test_27_tag_characters_that_spell_a_sentence_are_all_escaped",
     ),
+    "summarise-lanes": (
+        "shared",
+        1,
+        "scripts/test_summarise_lanes.py",
+        "test_a_lane_folder_named_to_forge_a_line_is_shown_escaped_on_one_line",
+    ),
     "validate-handoff": (
         "shared",
         14,

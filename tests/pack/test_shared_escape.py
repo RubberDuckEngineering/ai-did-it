@@ -30,6 +30,7 @@ SCRIPTS = PACK_DIR / "scripts"
 SCRIPTS_USING_THE_HELPER = [
     "push-branch",
     "peek-lane",
+    "summarise-lanes",
     "validate-handoff",
     "set-aside",
     "resume-scan",
