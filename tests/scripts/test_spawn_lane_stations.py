@@ -119,7 +119,8 @@ def test_the_dry_run_shows_the_executor_the_alias_and_the_escalation_rule(shell,
 
     assert result.returncode == 0, result.stderr
     lines = result.stdout.splitlines()
-    assert lines[0].startswith(f"DRY-RUN: {child[0]}")
+    shown_bin = str(child[0]).replace("\\", "\\x5c")  # the display escapes a backslash (a Windows path)
+    assert lines[0].startswith(f"DRY-RUN: {shown_bin}")
     assert "DRY-RUN-ENV: AIDIDIT_EXECUTOR=floor" in lines
     assert "DRY-RUN-ENV: AIDIDIT_ESCALATE=stop" in lines
     assert "DRY-RUN-ENV: ANTHROPIC_DEFAULT_OPUS_MODEL=pin-a" in lines

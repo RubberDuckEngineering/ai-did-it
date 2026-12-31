@@ -241,7 +241,8 @@ def test_the_dry_run_shows_the_routed_binary_and_the_pin(shell, flags, project, 
     pinned = run(shell, flags, project, child[0], flags["dry"], link="draft")
 
     assert local.returncode == 0, local.stderr
-    assert local.stdout.splitlines()[0].startswith(f"DRY-RUN: {child[0]}")
+    shown_bin = str(child[0]).replace("\\", "\\x5c")  # the display escapes a backslash (a Windows path)
+    assert local.stdout.splitlines()[0].startswith(f"DRY-RUN: {shown_bin}")
     assert pinned.returncode == 0, pinned.stderr
     assert "ANTHROPIC_DEFAULT_OPUS_MODEL=pin-a" in pinned.stdout
 
